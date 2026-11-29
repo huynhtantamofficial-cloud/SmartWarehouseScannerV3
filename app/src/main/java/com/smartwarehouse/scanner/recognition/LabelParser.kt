@@ -87,7 +87,7 @@ object LabelParser {
         var codeVal = extractField(
             lines,
             Regex("(?i)(?:^|\\b)(?:material\\s*code|mat\\.?\\s*code|code\\s*no\\.?|code|编码|物料编码|编号)\\b"),
-            Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{3,}")
+            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (codeVal.isBlank()) {
             codeVal = Regex("\\b\\d{10,15}\\b").find(rawText)?.value.orEmpty()
@@ -97,7 +97,7 @@ object LabelParser {
         val matByLabel = extractField(
             lines,
             Regex("(?i)(?:料号|物料号|part\\s*no\\.?|p/n)"),
-            Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{3,}")
+            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
 
         val finalMaterialCode = if (codeVal.isNotBlank()) codeVal else matByLabel
@@ -115,7 +115,7 @@ object LabelParser {
             Regex("(?i)(?:^|\\b)(?:specification|spec\\.?|model|规格|型号)\\b")
         )
 
-        // 5. Số lượng (QTY) + Đơn vị (Unit)
+        // 5. Số lượng (QTY / Quantity / 数量) + Đơn vị (Unit)
         val qtyNum = extractField(
             lines,
             Regex("(?i)\\b(?:qty|quantity|数量|數量)\\b"),
@@ -132,17 +132,17 @@ object LabelParser {
         var poNumber = extractField(
             lines,
             Regex("(?i)\\b(?:p\\.?o\\.?\\s*(?:no\\.?|number)?|order\\s*no\\.?|pack\\s*no\\.?|订单号|采购单号)\\b"),
-            Regex("[A-Za-z0-9._\\-/]{3,}")
+            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (poNumber.isBlank()) {
-            poNumber = Regex("\\bPACK[A-Z0-9\\-]{4,}\\b").find(rawText)?.value.orEmpty()
+            poNumber = Regex("\\bPACK[A-Z0-9-]{4,}\\b").find(rawText)?.value.orEmpty()
         }
 
         // 7. Số Lot / 批号
         var lotNumber = extractField(
             lines,
             Regex("(?i)\\b(?:lot\\s*(?:no\\.?|number)?|batch\\s*(?:no\\.?)?|批号|批次)\\b"),
-            Regex("[A-Za-z0-9._\\-/]{3,}")
+            Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (lotNumber.isBlank()) {
             lotNumber = Regex("\\bV\\d{2}[A-Z]-\\d{5,}\\b").find(rawText)?.value.orEmpty()
@@ -153,7 +153,7 @@ object LabelParser {
             ?: extractField(
                 lines,
                 Regex("(?i)\\b(?:mfg\\.?\\s*date|prod\\.?\\s*date|date\\s*code|date|日期|生产日期)\\b"),
-                Regex("[0-9]{2,4}[./\\-][0-9]{1,2}[./\\-][0-9]{1,4}|\\b\\d{4,6}\\b")
+                Regex("[0-9]{2,4}[./-][0-9]{1,2}[./-][0-9]{1,4}|\\b\\d{4,6}\\b")
             )
 
         // 9. Nhà cung cấp (Supplier)
