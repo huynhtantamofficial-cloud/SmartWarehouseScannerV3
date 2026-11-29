@@ -64,19 +64,17 @@ object LabelParser {
             val line = lines[i]
             val match = labelRegex.find(line) ?: continue
 
-            // 1. Giá trị nằm cùng dòng phía sau nhãn
             val after = line.substring(match.range.last + 1).trim(' ', ':', '：', '-', '|', '.')
             if (after.isNotBlank() && !isHeaderWord(after)) {
                 if (valueRegex == null) return after
-                valueRegex.find(after)?.value?.let { if (!isHeaderWord(it)) return it }
+                valueRegex.find(after)?.value?.trim()?.let { if (!isHeaderWord(it)) return it }
             }
 
-            // 2. Giá trị nằm ở các dòng kế tiếp (tem dạng bảng kẻ ô)
             for (offset in 1..maxLookahead) {
                 val next = lines.getOrNull(i + offset)?.trim() ?: break
                 if (next.isBlank() || isHeaderWord(next)) continue
                 if (valueRegex == null) return next
-                valueRegex.find(next)?.value?.let { if (!isHeaderWord(it)) return it }
+                valueRegex.find(next)?.value?.trim()?.let { if (!isHeaderWord(it)) return it }
             }
         }
         return ""
@@ -85,25 +83,25 @@ object LabelParser {
     fun parse(rawText: String, barcode: String = ""): ParsedLabel {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-        // 1. Ưu tiên tuyệt đối ô có chữ "Code" (Code, Code No, Material Code, 编码, 物料编码)
+        // 1. Ưu tiên tuyệt đối ô có chữ "Code"
         var codeVal = extractField(
             lines,
             Regex("(?i)(?:^|\\b)(?:material\\s*code|mat\\.?\\s*code|code\\s*no\\.?|code|编码|物料编码|编号)\\b"),
-            Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{4,}")
+            Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{3,}")
         )
         if (codeVal.isBlank()) {
             codeVal = Regex("\\b\\d{10,15}\\b").find(rawText)?.value.orEmpty()
         }
 
-        // 2. Mã 料号 / Part No / P/N
+        // 2. Nhãn 料号 / 物料号 / Part No / P/N
         val matByLabel = extractField(
             lines,
             Regex("(?i)(?:料号|物料号|part\\s*no\\.?|p/n)"),
             Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{3,}")
         )
 
-        val finalMaterialCode = codeVal.ifBlank { matByLabel }
-        val finalCode = codeVal.ifBlank { matByLabel }
+        val finalMaterialCode = if (codeVal.isNotBlank()) codeVal else matByLabel
+        val finalCode = if (codeVal.isNotBlank()) codeVal else matByLabel
 
         // 3. Tên sản phẩm (Name / 品名)
         val productName = extractField(
@@ -134,7 +132,7 @@ object LabelParser {
         var poNumber = extractField(
             lines,
             Regex("(?i)\\b(?:p\\.?o\\.?\\s*(?:no\\.?|number)?|order\\s*no\\.?|pack\\s*no\\.?|订单号|采购单号)\\b"),
-            Regex("[A-Za-z0-9._\\-/]{4,}")
+            Regex("[A-Za-z0-9._\\-/]{3,}")
         )
         if (poNumber.isBlank()) {
             poNumber = Regex("\\bPACK[A-Z0-9\\-]{4,}\\b").find(rawText)?.value.orEmpty()
