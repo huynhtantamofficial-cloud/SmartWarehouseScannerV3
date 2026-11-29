@@ -1,6 +1,7 @@
 package com.smartwarehouse.scanner.ui.inventory
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,12 +15,16 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartwarehouse.scanner.database.CartonEntity
 import com.smartwarehouse.scanner.database.CartonStatus
+import com.smartwarehouse.scanner.inventory.LabelImageStore
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -30,6 +35,7 @@ fun CartonListScreen(
     onOpenCamera: (String) -> Unit,
     viewModel: CartonListViewModel = hiltViewModel()
 ) {
+    val context = LocalContext.current
     val zoneName by viewModel.zoneName.collectAsStateWithLifecycle()
     val cartons by viewModel.cartons.collectAsStateWithLifecycle()
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -37,81 +43,150 @@ fun CartonListScreen(
     val sort by viewModel.sortOption.collectAsStateWithLifecycle()
     val selected by viewModel.selectedIds.collectAsStateWithLifecycle()
 
-    var viewingCarton by remember { mutableStateOf<CartonEntity?>(null) }
+    var showSortMenu by remember { mutableStateOf(false) }
+    var showManualDialog by remember { mutableStateOf(false) }
     var editingCarton by remember { mutableStateOf<CartonEntity?>(null) }
-    var confirmBulkDelete by remember { mutableStateOf(false) }
+    var viewingCarton by remember { mutableStateOf<CartonEntity?>(null) }
+    var feedbackMsg by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(if (selected.isEmpty()) "$zoneName (${cartons.size})" else "Đã chọn ${selected.size}") },
-                navigationIcon = {
-                    IconButton(onClick = { if (selected.isNotEmpty()) viewModel.clearSelection() else onBack() }) {
-                        Icon(if (selected.isNotEmpty()) Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack, "Quay lại")
-                    }
-                },
-                actions = {
-                    if (selected.isNotEmpty()) {
-                        IconButton(onClick = { confirmBulkDelete = true }) {
-                            Icon(Icons.Default.Delete, "Xóa nhiều", tint = MaterialTheme.colorScheme.error)
+            if (selected.isNotEmpty()) {
+                TopAppBar(
+                    title = { Text("Đã chọn ${selected.size}") },
+                    navigationIcon = {
+                        IconButton(onClick = viewModel::clearSelection) {
+                            Icon(Icons.Default.Close, "Bỏ chọn")
                         }
-                    } else {
-                        IconButton(onClick = {
-                            viewModel.sortOption.value = when (sort) {
-                                SortOption.NEWEST -> SortOption.OLDEST
-                                SortOption.OLDEST -> SortOption.MATERIAL_ASC
-                                SortOption.MATERIAL_ASC -> SortOption.NEWEST
-                            }
-                        }) { Icon(Icons.Default.Sort, "Sắp xếp") }
+                    },
+                    actions = {
+                        IconButton(onClick = viewModel::deleteSelected) {
+                            Icon(Icons.Default.Delete, "Xóa mục đã chọn")
+                        }
                     }
-                }
-            )
+                )
+            } else {
+                TopAppBar(
+                    title = { Text("$zoneName (${cartons.size})") },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại")
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { showManualDialog = true }) {
+                            Icon(Icons.Default.AddCircleOutline, "Nhập thủ công")
+                        }
+                        IconButton(onClick = { showSortMenu = true }) {
+                            Icon(Icons.Default.Sort, "Sắp xếp")
+                        }
+                        DropdownMenu(expanded = showSortMenu, onDismissRequest = { showSortMenu = false }) {
+                            DropdownMenuItem(text = { Text("Mới nhất") }, onClick = { viewModel.sortOption.value = SortOption.NEWEST; showSortMenu = false })
+                            DropdownMenuItem(text = { Text("Cũ nhất") }, onClick = { viewModel.sortOption.value = SortOption.OLDEST; showSortMenu = false })
+                            DropdownMenuItem(text = { Text("Theo mã Code A-Z") }, onClick = { viewModel.sortOption.value = SortOption.MATERIAL_ASC; showSortMenu = false })
+                        }
+                    }
+                )
+            }
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { onOpenCamera(viewModel.zoneId) }) {
-                Icon(Icons.Default.CameraAlt, "Quét thêm")
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                SmallFloatingActionButton(onClick = { showManualDialog = true }) {
+                    Icon(Icons.Default.EditNote, "Thêm thủ công")
+                }
+                ExtendedFloatingActionButton(
+                    onClick = { onOpenCamera(viewModel.zoneId) },
+                    icon = { Icon(Icons.Default.CameraAlt, null) },
+                    text = { Text("Quét tem") }
+                )
             }
         }
-    ) { p ->
-        Column(Modifier.fillMaxSize().padding(p)) {
-            OutlinedTextField(
-                value = query, onValueChange = { viewModel.searchQuery.value = it },
-                placeholder = { Text("Lọc theo mã, tên SP, PO, Lot, ngày...") },
-                leadingIcon = { Icon(Icons.Default.Search, null) }, singleLine = true,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
-            )
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(filter == StatusFilter.ALL, { viewModel.statusFilter.value = StatusFilter.ALL }, { Text("Tất cả") })
-                FilterChip(filter == StatusFilter.IN_STOCK, { viewModel.statusFilter.value = StatusFilter.IN_STOCK }, { Text("Đang lưu") })
-                FilterChip(filter == StatusFilter.EXPORTED, { viewModel.statusFilter.value = StatusFilter.EXPORTED }, { Text("Đã xuất") })
+    ) { pad ->
+        Column(Modifier.fillMaxSize().padding(pad).padding(horizontal = 12.dp)) {
+            feedbackMsg?.let { msg ->
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text(msg, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                        IconButton(onClick = { feedbackMsg = null }) { Icon(Icons.Default.Close, "Đóng") }
+                    }
+                }
             }
-            if (cartons.isEmpty()) {
-                Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Không có thùng nào.") }
-            } else {
-                LazyColumn(contentPadding = PaddingValues(12.dp, 8.dp, 12.dp, 88.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(cartons, key = { it.recordId }) { c ->
-                        val isSel = c.recordId in selected
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isSel) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-                            ),
-                            modifier = Modifier.fillMaxWidth().combinedClickable(
-                                onClick = { if (selected.isNotEmpty()) viewModel.toggleSelect(c.recordId) else viewingCarton = c },
-                                onLongClick = { viewModel.toggleSelect(c.recordId) }
+
+            OutlinedTextField(
+                value = query,
+                onValueChange = { viewModel.searchQuery.value = it },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                placeholder = { Text("Lọc theo Code, tên SP, PO, Lot, ngày...") },
+                leadingIcon = { Icon(Icons.Default.Search, null) },
+                singleLine = true
+            )
+
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = filter == StatusFilter.ALL, onClick = { viewModel.statusFilter.value = StatusFilter.ALL }, label = { Text("Tất cả") })
+                FilterChip(selected = filter == StatusFilter.IN_STOCK, onClick = { viewModel.statusFilter.value = StatusFilter.IN_STOCK }, label = { Text("Đang lưu") })
+                FilterChip(selected = filter == StatusFilter.EXPORTED, onClick = { viewModel.statusFilter.value = StatusFilter.EXPORTED }, label = { Text("Đã xuất") })
+            }
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 96.dp)
+            ) {
+                items(cartons, key = { it.recordId }) { c ->
+                    val isSel = c.recordId in selected
+                    val hasImage = remember(c.recordId) { LabelImageStore.imageFile(context, c.recordId).exists() }
+                    val mainCode = c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue.ifBlank { "Không có Code" } } }
+
+                    Card(
+                        modifier = Modifier.fillMaxWidth().combinedClickable(
+                            onClick = {
+                                if (selected.isNotEmpty()) viewModel.toggleSelect(c.recordId)
+                                else viewingCarton = c
+                            },
+                            onLongClick = { viewModel.toggleSelect(c.recordId) }
+                        ),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isSel) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                Text(mainCode, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                                Text(
+                                    if (c.status == CartonStatus.IN_STOCK) "TRONG KHO" else "ĐÃ XUẤT",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (c.status == CartonStatus.IN_STOCK) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                                )
+                            }
+                            if (c.productName.isNotBlank()) Text("SP: ${c.productName}", style = MaterialTheme.typography.bodyMedium)
+                            if (c.specification.isNotBlank()) Text("Spec: ${c.specification}", style = MaterialTheme.typography.bodySmall)
+                            Text(
+                                "SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} | Lot: ${c.lotNumber.ifBlank { "-" }}",
+                                style = MaterialTheme.typography.bodySmall
                             )
-                        ) {
-                            Column(Modifier.padding(12.dp)) {
-                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                                    Text(c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue.ifBlank { "Chưa rõ mã" } } }, fontWeight = FontWeight.Bold)
-                                    Text(
-                                        if (c.status == CartonStatus.EXPORTED) "ĐÃ XUẤT" else "TRONG KHO",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (c.status == CartonStatus.EXPORTED) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.primary
-                                    )
+                            Text("Nhập: ${formatTime(c.importedAt)}", style = MaterialTheme.typography.labelSmall)
+
+                            Row(Modifier.fillMaxWidth(), Arrangement.End) {
+                                if (hasImage) {
+                                    TextButton(onClick = { viewingCarton = c }) {
+                                        Icon(Icons.Default.Image, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Ảnh tem")
+                                    }
                                 }
-                                if (c.productName.isNotBlank()) Text(c.productName, style = MaterialTheme.typography.bodySmall)
-                                Text("SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} | Lot: ${c.lotNumber.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
-                                Text("Nhập: ${formatTime(c.importedAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                TextButton(onClick = { editingCarton = c }) { Text("Sửa") }
+                                if (c.status == CartonStatus.IN_STOCK) {
+                                    TextButton(onClick = { viewModel.exportCarton(c.recordId) }) { Text("Xuất") }
+                                } else {
+                                    TextButton(onClick = { viewModel.restoreCarton(c.recordId) }) { Text("Nhập lại") }
+                                }
+                                TextButton(onClick = { viewModel.deleteOne(c.recordId) }) {
+                                    Text("Xóa", color = MaterialTheme.colorScheme.error)
+                                }
                             }
                         }
                     }
@@ -120,88 +195,155 @@ fun CartonListScreen(
         }
     }
 
-    viewingCarton?.let { c ->
-        AlertDialog(
-            onDismissRequest = { viewingCarton = null },
-            title = { Text("Chi tiết thùng") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("ID: ${c.recordId.take(8)}...", style = MaterialTheme.typography.labelSmall)
-                    Text("Material Code: ${c.materialCode}")
-                    Text("Code: ${c.code}")
-                    Text("Product: ${c.productName}")
-                    Text("Spec: ${c.specification}")
-                    Text("Qty: ${c.quantity}")
-                    Text("PO: ${c.poNumber} | Lot:${c.lotNumber}")
-                    Text("Date: ${c.date} | Supplier:${c.supplier}")
-                    Text("Barcode: ${c.barcodeValue}")
-                    Text("Trạng thái: ${c.status}")
-                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
-                    Text("Raw OCR:\n${c.rawOcrText}", style = MaterialTheme.typography.bodySmall)
+    if (showManualDialog) {
+        ManualCartonDialog(
+            onDismiss = { showManualDialog = false },
+            onSave = { code, name, spec, qty, po, lot, date, supplier ->
+                viewModel.addManualCarton(code, name, spec, qty, po, lot, date, supplier) { ok, msg ->
+                    feedbackMsg = msg
+                    if (ok) showManualDialog = false
                 }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { editingCarton = c; viewingCarton = null }) { Text("Sửa") }
-                    if (c.status == CartonStatus.IN_STOCK) {
-                        TextButton(onClick = { viewModel.exportCarton(c.recordId); viewingCarton = null }) { Text("Xuất kho") }
-                    } else {
-                        TextButton(onClick = { viewModel.restoreCarton(c.recordId); viewingCarton = null }) { Text("Khôi phục") }
-                    }
-                    TextButton(onClick = { viewModel.deleteOne(c.recordId); viewingCarton = null }) { Text("Xóa", color = MaterialTheme.colorScheme.error) }
-                }
+            }
+        )
+    }
+
+    viewingCarton?.let { item ->
+        CartonDetailDialog(
+            carton = item,
+            onDismiss = { viewingCarton = null },
+            onEdit = {
+                viewingCarton = null
+                editingCarton = item
             }
         )
     }
 
     editingCarton?.let { c ->
-        CartonEditDialog(c, { editingCarton = null }) { updated ->
-            viewModel.updateCarton(updated); editingCarton = null
-        }
-    }
-
-    if (confirmBulkDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmBulkDelete = false },
-            title = { Text("Xóa ${selected.size} thùng?") },
-            text = { Text("Các thùng đã chọn sẽ bị xóa khỏi danh sách khu vực.") },
-            confirmButton = { TextButton(onClick = { viewModel.deleteSelected(); confirmBulkDelete = false }) { Text("Xóa", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton(onClick = { confirmBulkDelete = false }) { Text("Hủy") } }
+        CartonEditDialog(
+            c = c,
+            onDismiss = { editingCarton = null },
+            onSave = { updated ->
+                viewModel.updateCarton(updated)
+                editingCarton = null
+            }
         )
     }
 }
 
 @Composable
+private fun ManualCartonDialog(
+    onDismiss: () -> Unit,
+    onSave: (String, String, String, String, String, String, String, String) -> Unit
+) {
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var spec by remember { mutableStateOf("") }
+    var qty by remember { mutableStateOf("") }
+    var po by remember { mutableStateOf("") }
+    var lot by remember { mutableStateOf("") }
+    var date by remember { mutableStateOf("") }
+    var supplier by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Thêm thùng thủ công") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã Code *") }, singleLine = true)
+                OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng (VD: 10000 PCS)") }, singleLine = true)
+                OutlinedTextField(value = po, onValueChange = { po = it }, label = { Text("Số PO") }, singleLine = true)
+                OutlinedTextField(value = lot, onValueChange = { lot = it }, label = { Text("Số Lot") }, singleLine = true)
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Tên sản phẩm") }, singleLine = true)
+                OutlinedTextField(value = spec, onValueChange = { spec = it }, label = { Text("Quy cách (Spec)") }, singleLine = true)
+                OutlinedTextField(value = date, onValueChange = { date = it }, label = { Text("Ngày / Date") }, singleLine = true)
+                OutlinedTextField(value = supplier, onValueChange = { supplier = it }, label = { Text("Nhà cung cấp") }, singleLine = true)
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onSave(code, name, spec, qty, po, lot, date, supplier) }) { Text("Lưu vào kho") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
+    )
+}
+
+@Composable
+private fun CartonDetailDialog(
+    carton: CartonEntity,
+    onDismiss: () -> Unit,
+    onEdit: () -> Unit
+) {
+    val context = LocalContext.current
+    val bmp = remember(carton.recordId) { LabelImageStore.loadBitmap(context, carton.recordId) }
+    DisposableEffect(bmp) { onDispose { bmp?.recycle() } }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(carton.materialCode.ifBlank { carton.code.ifBlank { "Chi tiết thùng" } }) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                bmp?.let {
+                    Image(
+                        bitmap = it.asImageBitmap(),
+                        contentDescription = "Ảnh tem",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                    )
+                } ?: Text("Không có ảnh lưu kèm cho thùng này.", style = MaterialTheme.typography.bodySmall)
+
+                if (carton.productName.isNotBlank()) Text("Tên SP: ${carton.productName}")
+                if (carton.specification.isNotBlank()) Text("Spec: ${carton.specification}")
+                Text("SL: ${carton.quantity.ifBlank { "-" }} | PO: ${carton.poNumber.ifBlank { "-" }} | Lot: ${carton.lotNumber.ifBlank { "-" }}")
+                if (carton.date.isNotBlank()) Text("Ngày: ${carton.date}")
+                if (carton.supplier.isNotBlank()) Text("NCC: ${carton.supplier}")
+                if (carton.barcodeValue.isNotBlank()) Text("Barcode: ${carton.barcodeValue}")
+                if (carton.rawOcrText.isNotBlank()) {
+                    HorizontalDivider()
+                    Text("Toàn bộ chữ đọc được trên tem:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                    Text(carton.rawOcrText, style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = { Button(onClick = onEdit) { Text("Chỉnh sửa") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Đóng") } }
+    )
+}
+
+@Composable
 private fun CartonEditDialog(c: CartonEntity, onDismiss: () -> Unit, onSave: (CartonEntity) -> Unit) {
-    var mat by remember { mutableStateOf(c.materialCode) }
-    var code by remember { mutableStateOf(c.code) }
+    var code by remember { mutableStateOf(c.materialCode.ifBlank { c.code }) }
     var name by remember { mutableStateOf(c.productName) }
     var spec by remember { mutableStateOf(c.specification) }
     var qty by remember { mutableStateOf(c.quantity) }
     var po by remember { mutableStateOf(c.poNumber) }
     var lot by remember { mutableStateOf(c.lotNumber) }
-    var date by remember { mutableStateOf(c.date) }
-    var sup by remember { mutableStateOf(c.supplier) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Chỉnh sửa thông tin thùng") },
+        title = { Text("Sửa thông tin thùng") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(mat, { mat = it }, label = { Text("Material Code") }, singleLine = true)
-                OutlinedTextField(code, { code = it }, label = { Text("Code") }, singleLine = true)
-                OutlinedTextField(name, { name = it }, label = { Text("Product Name") }, singleLine = true)
-                OutlinedTextField(spec, { spec = it }, label = { Text("Specification") }, singleLine = true)
-                OutlinedTextField(qty, { qty = it }, label = { Text("Quantity") }, singleLine = true)
-                OutlinedTextField(po, { po = it }, label = { Text("PO Number") }, singleLine = true)
-                OutlinedTextField(lot, { lot = it }, label = { Text("Lot Number") }, singleLine = true)
-                OutlinedTextField(date, { date = it }, label = { Text("Date") }, singleLine = true)
-                OutlinedTextField(sup, { sup = it }, label = { Text("Supplier") }, singleLine = true)
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã Code") })
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Tên SP") })
+                OutlinedTextField(value = spec, onValueChange = { spec = it }, label = { Text("Quy cách") })
+                OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng") })
+                OutlinedTextField(value = po, onValueChange = { po = it }, label = { Text("Số PO") })
+                OutlinedTextField(value = lot, onValueChange = { lot = it }, label = { Text("Số Lot") })
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                onSave(c.copy(materialCode = mat, code = code, productName = name, specification = spec, quantity = qty, poNumber = po, lotNumber = lot, date = date, supplier = sup))
+            Button(onClick = {
+                val clean = code.trim()
+                onSave(
+                    c.copy(
+                        materialCode = clean,
+                        code = clean,
+                        productName = name.trim(),
+                        specification = spec.trim(),
+                        quantity = qty.trim(),
+                        poNumber = po.trim(),
+                        lotNumber = lot.trim()
+                    )
+                )
             }) { Text("Lưu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
