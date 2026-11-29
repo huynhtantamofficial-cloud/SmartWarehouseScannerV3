@@ -13,6 +13,9 @@ import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
 import com.smartwarehouse.scanner.ui.camera.CameraScanScreen
+import com.smartwarehouse.scanner.ui.history.HistoryScreen
+import com.smartwarehouse.scanner.ui.inventory.CartonListScreen
+import com.smartwarehouse.scanner.ui.search.GlobalSearchScreen
 import com.smartwarehouse.scanner.ui.warehouse.ZoneListScreen
 
 object Routes {
@@ -45,12 +48,15 @@ fun AppNavigation() {
             CameraScanScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.CARTONS, listOf(navArgument("zoneId") { type = NavType.StringType })) {
-            PlaceholderScreen("Danh sách thùng (Giai đoạn 6)") { navController.popBackStack() }
+            CartonListScreen(
+                onBack = { navController.popBackStack() },
+                onOpenCamera = { navController.navigate(Routes.camera(it)) }
+            )
         }
-        composable(Routes.SEARCH) { PlaceholderScreen("Tìm kiếm toàn kho") { navController.popBackStack() } }
-        composable(Routes.HISTORY) { PlaceholderScreen("Lịch sử nhập xuất") { navController.popBackStack() } }
-        composable(Routes.BACKUP) { PlaceholderScreen("Backup & Restore") { navController.popBackStack() } }
-        composable(Routes.SETTINGS) { PlaceholderScreen("Cài đặt") { navController.popBackStack() } }
+        composable(Routes.SEARCH) { GlobalSearchScreen(onBack = { navController.popBackStack() }) }
+        composable(Routes.HISTORY) { HistoryScreen(onBack = { navController.popBackStack() }) }
+        composable(Routes.BACKUP) { PlaceholderScreen("Backup & Restore (Giai đoạn 7)") { navController.popBackStack() } }
+        composable(Routes.SETTINGS) { PlaceholderScreen("Cài đặt (Giai đoạn 7)") { navController.popBackStack() } }
     }
 }
 

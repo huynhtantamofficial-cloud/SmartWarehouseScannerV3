@@ -1,11 +1,12 @@
 package com.smartwarehouse.scanner.database
 
-import androidx.room.Dao
-import androidx.room.Insert
-import androidx.room.OnConflictStrategy
-import androidx.room.Query
-import androidx.room.Update
+import androidx.room.*
 import kotlinx.coroutines.flow.Flow
+
+data class CartonWithZone(
+    @Embedded val carton: CartonEntity,
+    @ColumnInfo(name = "zone_name") val zoneName: String
+)
 
 @Dao
 interface WarehouseZoneDao {
@@ -41,6 +42,22 @@ interface CartonDao {
     @Query("SELECT * FROM cartons WHERE zone_id = :zoneId AND status != 'DELETED' ORDER BY imported_at DESC")
     fun observeCartonsByZone(zoneId: String): Flow<List<CartonEntity>>
 
+    @Query("""
+        SELECT c.*, z.name AS zone_name FROM cartons c
+        INNER JOIN warehouse_zones z ON c.zone_id = z.record_id
+        WHERE c.status != 'DELETED' AND (
+            :query = '' OR
+            c.material_code LIKE '%' || :query || '%' OR
+            c.code LIKE '%' || :query || '%' OR
+            c.product_name LIKE '%' || :query || '%' OR
+            c.po_number LIKE '%' || :query || '%' OR
+            c.lot_number LIKE '%' || :query || '%' OR
+            c.barcode_value LIKE '%' || :query || '%'
+        )
+        ORDER BY c.imported_at DESC LIMIT 300
+    """)
+    fun searchAllCartons(query: String): Flow<List<CartonWithZone>>
+
     @Query("SELECT * FROM cartons WHERE record_id = :cartonId LIMIT 1")
     suspend fun getCartonById(cartonId: String): CartonEntity?
 
@@ -52,9 +69,6 @@ interface CartonDao {
 
     @Update
     suspend fun updateCarton(carton: CartonEntity)
-
-    @Query("UPDATE cartons SET status = :status, exported_at = :exportedAt, updated_at = :updatedAt WHERE record_id = :cartonId")
-    suspend fun updateStatus(cartonId: String, status: String, exportedAt: Long?, updatedAt: Long)
 
     @Query("DELETE FROM cartons WHERE record_id IN (:ids)")
     suspend fun deleteCartonsByIds(ids: List<String>)
