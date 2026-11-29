@@ -50,7 +50,7 @@ object LabelParser {
     )
 
     private fun isHeaderWord(s: String): Boolean {
-        val clean = s.trim(' ', ':', '-', '|', '.').lowercase()
+        val clean = s.trim(' ', ':', '：', '-', '|', '.').lowercase()
         return clean.isEmpty() || headerWords.contains(clean)
     }
 
@@ -85,26 +85,27 @@ object LabelParser {
     fun parse(rawText: String, barcode: String = ""): ParsedLabel {
         val lines = rawText.lines().map { it.trim() }.filter { it.isNotEmpty() }
 
-        // 1. ƯU TIÊN TUYỆT ĐỐI ô có chữ "Code" (Code, Code No, Material Code, 编码, 物料编码)
+        // 1. Ưu tiên tuyệt đối ô có chữ "Code" (Code, Code No, Material Code, 编码, 物料编码)
         var codeVal = extractField(
             lines,
             Regex("(?i)(?:^|\\b)(?:material\\s*code|mat\\.?\\s*code|code\\s*no\\.?|code|编码|物料编码|编号)\\b"),
             Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{4,}")
         )
-        // Fallback cho mã dài 10-15 chữ số đặc trưng của tem KAHONG nếu nhãn "Code" bị mờ
         if (codeVal.isBlank()) {
             codeVal = Regex("\\b\\d{10,15}\\b").find(rawText)?.value.orEmpty()
         }
 
-        // 2. Mã P/N hoặc Part No phụ (ví dụ P/N:241210010)
-        val pnVal = Regex("(?i)(?:part\\s*no\\.?|p/n|料号)\\s*[:：#\\-]?\\s*([A-Za-z0-9._\\-/]{4,})")
-            .find(rawText)?.groupValues?.get(1).orEmpty()
+        // 2. Mã 料号 / Part No / P/N
+        val matByLabel = extractField(
+            lines,
+            Regex("(?i)(?:料号|物料号|part\\s*no\\.?|p/n)"),
+            Regex("[A-Za-z0-9][A-Za-z0-9._\\-/]{3,}")
+        )
 
-        // Ưu tiên codeVal làm mã chính (materialCode & code)
-        val finalMaterialCode = codeVal.ifBlank { pnVal }
-        val finalCode = codeVal.ifBlank { pnVal }
+        val finalMaterialCode = codeVal.ifBlank { matByLabel }
+        val finalCode = codeVal.ifBlank { matByLabel }
 
-        // 3. Tên sản phẩm (Name)
+        // 3. Tên sản phẩm (Name / 品名)
         val productName = extractField(
             lines,
             Regex("(?i)(?:^|\\b)(?:product\\s*name|item\\s*name|name|品名|物料名称|产品名称)\\b")
@@ -127,9 +128,9 @@ object LabelParser {
             Regex("(?i)\\b(?:unit|单位)\\b"),
             Regex("(?i)\\b(?:PCS|EA|BOX|SET|KG|G|M|ROLL|BAG|个|件|箱)\\b")
         )
-        val quantity = if (qtyNum.isNotBlank() && unit.isNotBlank()) "$qtyNum$unit" else qtyNum
+        val quantity = if (qtyNum.isNotBlank() && unit.isNotBlank()) "$qtyNum $unit" else qtyNum
 
-        // 6. Số PO / Packing No (ví dụ PACKV2611060490)
+        // 6. Số PO / Packing No
         var poNumber = extractField(
             lines,
             Regex("(?i)\\b(?:p\\.?o\\.?\\s*(?:no\\.?|number)?|order\\s*no\\.?|pack\\s*no\\.?|订单号|采购单号)\\b"),
@@ -139,11 +140,11 @@ object LabelParser {
             poNumber = Regex("\\bPACK[A-Z0-9\\-]{4,}\\b").find(rawText)?.value.orEmpty()
         }
 
-        // 7. Số Lot (chặn nhầm tiêu đề bảng)
+        // 7. Số Lot / 批号
         var lotNumber = extractField(
             lines,
             Regex("(?i)\\b(?:lot\\s*(?:no\\.?|number)?|batch\\s*(?:no\\.?)?|批号|批次)\\b"),
-            Regex("[A-Za-z0-9._\\-/]{4,}")
+            Regex("[A-Za-z0-9._\\-/]{3,}")
         )
         if (lotNumber.isBlank()) {
             lotNumber = Regex("\\bV\\d{2}[A-Z]-\\d{5,}\\b").find(rawText)?.value.orEmpty()
@@ -160,7 +161,7 @@ object LabelParser {
         // 9. Nhà cung cấp (Supplier)
         val supplier = extractField(
             lines,
-            Regex("(?i)\\b(?:supplier|vendor|maker|供应商|厂商)\\b")
+            Regex("(?i)(?:^|\\b)(?:supplier|vendor|maker|供应商|厂商)\\b")
         )
 
         return ParsedLabel(
