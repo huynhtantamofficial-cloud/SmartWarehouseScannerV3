@@ -110,7 +110,7 @@ fun CartonListScreen(
                                     )
                                 }
                                 if (c.productName.isNotBlank()) Text(c.productName, style = MaterialTheme.typography.bodySmall)
-                                Text("SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} \vert{} Lot: ${c.lotNumber.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
+                                Text("SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} | Lot: ${c.lotNumber.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
                                 Text("Nhập: ${formatTime(c.importedAt)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
@@ -132,8 +132,8 @@ fun CartonListScreen(
                     Text("Product: ${c.productName}")
                     Text("Spec: ${c.specification}")
                     Text("Qty: ${c.quantity}")
-                    Text("PO: ${c.poNumber} \vert{} Lot:${c.lotNumber}")
-                    Text("Date: ${c.date} \vert{} Supplier:${c.supplier}")
+                    Text("PO: ${c.poNumber} | Lot:${c.lotNumber}")
+                    Text("Date: ${c.date} | Supplier:${c.supplier}")
                     Text("Barcode: ${c.barcodeValue}")
                     Text("Trạng thái: ${c.status}")
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))

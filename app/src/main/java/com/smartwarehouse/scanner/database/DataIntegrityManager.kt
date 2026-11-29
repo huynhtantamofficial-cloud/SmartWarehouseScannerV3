@@ -13,7 +13,7 @@ object DataIntegrityManager {
     fun computeZoneChecksum(
         recordId: String, name: String, description: String,
         schemaVersion: Int, createdAt: Long, updatedAt: Long
-    ): String = sha256("ZONE|$recordId\vert{}$name|$description\vert{}$schemaVersion|$createdAt\vert{}$updatedAt")
+    ): String = sha256("ZONE|$recordId|$name|$description|$schemaVersion|$createdAt|$updatedAt")
 
     fun computeCartonChecksum(
         recordId: String, zoneId: String, materialCode: String, code: String,
@@ -33,5 +33,5 @@ object DataIntegrityManager {
     fun computeHistoryChecksum(
         recordId: String, entityType: String, entityId: String,
         action: String, summary: String, timestamp: Long, schemaVersion: Int
-    ): String = sha256("HISTORY|$recordId|$entityType\vert{}$entityId|$action\vert{}$summary|$timestamp\vert{}$schemaVersion")
+    ): String = sha256("HISTORY|$recordId|$entityType|$entityId|$action|$summary|$timestamp|$schemaVersion")
 }

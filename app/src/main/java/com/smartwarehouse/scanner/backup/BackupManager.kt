@@ -75,7 +75,7 @@ class BackupManager @Inject constructor(
         val history = historyDao.getAllHistoryOnce().map {
             BackupHistoryDto(it.recordId, it.entityType, it.entityId, it.zoneId, it.action, it.summary, it.timestamp, it.schemaVersion, it.dataChecksum)
         }
-        val checksum = DataIntegrityManager.sha256("${zones.size}\vert{}${cartons.size}|${history.size}\vert{}$now")
+        val checksum = DataIntegrityManager.sha256("${zones.size}|${cartons.size}|${history.size}|$now")
         val envelope = WarehouseBackupEnvelope(
             exportedAt = now, zones = zones, cartons = cartons, history = history, payloadChecksum = checksum
         )
@@ -93,7 +93,7 @@ class BackupManager @Inject constructor(
 
     fun validateBackup(rawJson: String): Result<WarehouseBackupEnvelope> = runCatching {
         val env = json.decodeFromString<WarehouseBackupEnvelope>(rawJson)
-        val expected = DataIntegrityManager.sha256("${env.zones.size}\vert{}${env.cartons.size}|${env.history.size}\vert{}${env.exportedAt}")
+        val expected = DataIntegrityManager.sha256("${env.zones.size}|${env.cartons.size}|${env.history.size}|${env.exportedAt}")
         require(env.payloadChecksum == expected) { "File backup bị hỏng hoặc đã bị chỉnh sửa (sai Checksum)" }
         require(env.schemaVersion <= DataIntegrityManager.CURRENT_SCHEMA_VERSION) { "Phiên bản backup mới hơn ứng dụng hiện tại" }
         env
