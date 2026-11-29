@@ -12,6 +12,7 @@ import androidx.compose.ui.Modifier
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
+import com.smartwarehouse.scanner.ui.camera.CameraScanScreen
 import com.smartwarehouse.scanner.ui.warehouse.ZoneListScreen
 
 object Routes {
@@ -41,7 +42,7 @@ fun AppNavigation() {
             )
         }
         composable(Routes.CAMERA, listOf(navArgument("zoneId") { type = NavType.StringType })) {
-            PlaceholderScreen("Camera OCR (Giai đoạn 4 & 5)") { navController.popBackStack() }
+            CameraScanScreen(onBack = { navController.popBackStack() })
         }
         composable(Routes.CARTONS, listOf(navArgument("zoneId") { type = NavType.StringType })) {
             PlaceholderScreen("Danh sách thùng (Giai đoạn 6)") { navController.popBackStack() }
