@@ -4,12 +4,9 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.CameraSelector
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.Preview
+import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,7 +25,15 @@ import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.smartwarehouse.scanner.ocr.OcrFrameAnalyzer
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.tasks.await
 import java.util.concurrent.Executors
 
 @Composable
@@ -38,20 +43,38 @@ fun CameraScanScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
     }
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        hasPermission = granted
-    }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPermission = it }
     LaunchedEffect(Unit) { if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA) }
+
+    // Chọn ảnh từ thư viện để test OCR
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            scope.launch(Dispatchers.Default) {
+                runCatching {
+                    val img = InputImage.fromFilePath(context, uri)
+                    val zh = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                    val en = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                    val bc = BarcodeScanning.getClient()
+                    val zhText = runCatching { zh.process(img).await().text }.getOrDefault("")
+                    val enText = if (zhText.isBlank()) runCatching { en.process(img).await().text }.getOrDefault("") else ""
+                    val barcode = runCatching { bc.process(img).await().firstOrNull()?.rawValue.orEmpty() }.getOrDefault("")
+                    zh.close(); en.close(); bc.close()
+                    viewModel.onGalleryImageScanned(if (zhText.isNotBlank()) zhText else enText, barcode)
+                }.onFailure { viewModel.onAnalyzerError(it) }
+            }
+        }
+    }
 
     if (!hasPermission) {
         Box(Modifier.fillMaxSize(), Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Cần quyền Camera để quét tem tự động")
+                Text("Cần quyền Camera để quét tem")
                 Spacer(Modifier.height(12.dp))
                 Button(onClick = { permissionLauncher.launch(Manifest.permission.CAMERA) }) { Text("Cấp quyền Camera") }
             }
@@ -68,14 +91,9 @@ fun CameraScanScreen(
     }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     var torchOn by remember { mutableStateOf(false) }
-    var boundCamera by remember { mutableStateOf<androidx.camera.core.Camera?>(null) }
+    var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            analyzer.close()
-            cameraExecutor.shutdown()
-        }
-    }
+    DisposableEffect(Unit) { onDispose { analyzer.close(); cameraExecutor.shutdown() } }
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
@@ -97,7 +115,7 @@ fun CameraScanScreen(
             }
         )
 
-        // Thanh trên: Quay lại + Đếm phiên + Đèn flash
+        // Thanh trên: Quay lại + Đếm phiên + Chọn ảnh thư viện + Flash
         Row(
             Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp),
             Arrangement.SpaceBetween, Alignment.CenterVertically
@@ -105,18 +123,23 @@ fun CameraScanScreen(
             FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
             Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.65f)) {
                 Text(
-                    "Đã quét: ${uiState.sessionCount} thùng",
+                    "Đã quét: ${uiState.sessionCount}",
                     color = Color.White, fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
                 )
             }
-            FilledTonalIconButton(onClick = {
-                torchOn = !torchOn
-                boundCamera?.cameraControl?.enableTorch(torchOn)
-            }) { Icon(if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff, "Flash") }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilledTonalIconButton(onClick = { galleryLauncher.launch("image/*") }) {
+                    Icon(Icons.Default.PhotoLibrary, "Chọn ảnh test")
+                }
+                FilledTonalIconButton(onClick = {
+                    torchOn = !torchOn
+                    boundCamera?.cameraControl?.enableTorch(torchOn)
+                }) { Icon(if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff, "Flash") }
+            }
         }
 
-        // Bảng trạng thái + Kết quả vừa lưu + Nút Tạm dừng/Tiếp tục ở cạnh dưới (dễ bấm 1 tay)
+        // Bảng điều khiển phía dưới (thao tác 1 tay)
         Column(
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -142,7 +165,7 @@ fun CameraScanScreen(
                             Text("Mã: ${c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue } }}", fontWeight = FontWeight.Bold)
                             if (c.productName.isNotBlank()) Text("SP: ${c.productName}", style = MaterialTheme.typography.bodySmall)
                             if (c.quantity.isNotBlank() || c.lotNumber.isNotBlank()) {
-                                Text("SL: ${c.quantity} | Lot: ${c.lotNumber}", style = MaterialTheme.typography.bodySmall)
+                                Text("SL: ${c.quantity} - Lot: ${c.lotNumber}", style = MaterialTheme.typography.bodySmall)
                             }
                         }
                         TextButton(onClick = viewModel::undoLastCarton) {
@@ -152,13 +175,35 @@ fun CameraScanScreen(
                 }
             }
 
-            Button(
-                onClick = viewModel::togglePause,
-                modifier = Modifier.fillMaxWidth().height(52.dp)
-            ) {
-                Icon(if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (uiState.isPaused) "Tiếp tục quét" else "Tạm dừng quét")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = viewModel::toggleAutoScan,
+                    modifier = Modifier.weight(1f).height(52.dp)
+                ) {
+                    Icon(if (uiState.isAutoScan) Icons.Default.AutoMode else Icons.Default.TouchApp, null)
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (uiState.isAutoScan) "Tự động" else "Thủ công")
+                }
+
+                if (uiState.isAutoScan) {
+                    Button(
+                        onClick = viewModel::togglePause,
+                        modifier = Modifier.weight(1f).height(52.dp)
+                    ) {
+                        Icon(if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (uiState.isPaused) "Tiếp tục" else "Tạm dừng")
+                    }
+                } else {
+                    Button(
+                        onClick = viewModel::manualCapture,
+                        modifier = Modifier.weight(1f).height(52.dp)
+                    ) {
+                        Icon(Icons.Default.Camera, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Quét & Lưu")
+                    }
+                }
             }
         }
     }
