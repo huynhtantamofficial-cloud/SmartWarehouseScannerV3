@@ -332,7 +332,7 @@ private fun CartonDetailDialog(
                         Icon(Icons.Default.ZoomIn, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text("Phóng to ảnh toàn màn hình")
-                    )
+                    }
                 } ?: Text("Không có ảnh lưu kèm cho thùng này.", style = MaterialTheme.typography.bodySmall)
 
                 if (carton.productName.isNotBlank()) Text("Tên SP: ${carton.productName}")
@@ -378,17 +378,7 @@ private fun CartonEditDialog(c: CartonEntity, onDismiss: () -> Unit, onSave: (Ca
         confirmButton = {
             Button(onClick = {
                 val clean = code.trim()
-                onSave(
-                    c.copy(
-                        materialCode = clean,
-                        code = clean,
-                        productName = name.trim(),
-                        specification = spec.trim(),
-                        quantity = qty.trim(),
-                        poNumber = po.trim(),
-                        lotNumber = lot.trim()
-                    )
-                )
+                onSave(c.copy(materialCode = clean, code = clean, productName = name.trim(), specification = spec.trim(), quantity = qty.trim(), poNumber = po.trim(), lotNumber = lot.trim()))
             }) { Text("Lưu") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
