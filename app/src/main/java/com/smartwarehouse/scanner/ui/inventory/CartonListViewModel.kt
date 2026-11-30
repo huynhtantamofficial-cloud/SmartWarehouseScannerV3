@@ -52,7 +52,7 @@ class CartonListViewModel @Inject constructor(
             }
             val okQuery = clean.isEmpty() || listOf(
                 c.materialCode, c.code, c.productName, c.specification,
-                c.poNumber, c.lotNumber, c.date, c.supplier, c.barcodeValue
+                c.quantity, c.poNumber, c.lotNumber, c.date, c.supplier, c.barcodeValue, c.rawOcrText
             ).any { it.lowercase().contains(clean) }
             okStatus && okQuery
         }

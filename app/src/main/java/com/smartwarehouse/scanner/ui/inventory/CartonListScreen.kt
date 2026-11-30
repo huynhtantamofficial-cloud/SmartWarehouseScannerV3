@@ -169,6 +169,16 @@ fun CartonListScreen(
                                 style = MaterialTheme.typography.bodySmall
                             )
                             Text("Nhập: ${formatTime(c.importedAt)}", style = MaterialTheme.typography.labelSmall)
+                            if (query.isNotBlank()) {
+                                if (c.date.isNotBlank()) Text("Ngày: ${c.date}", style = MaterialTheme.typography.bodySmall)
+                                if (c.supplier.isNotBlank()) Text("NCC: ${c.supplier}", style = MaterialTheme.typography.bodySmall)
+                                if (c.barcodeValue.isNotBlank()) Text("Barcode: ${c.barcodeValue}", style = MaterialTheme.typography.bodySmall)
+                                if (c.rawOcrText.isNotBlank()) {
+                                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                                    Text("Toàn bộ nội dung tem:", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium)
+                                    Text(c.rawOcrText, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
 
                             Row(Modifier.fillMaxWidth(), Arrangement.End) {
                                 if (hasImage) {
