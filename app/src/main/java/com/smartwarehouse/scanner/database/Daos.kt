@@ -52,7 +52,13 @@ interface CartonDao {
             c.product_name LIKE '%' || :query || '%' OR
             c.po_number LIKE '%' || :query || '%' OR
             c.lot_number LIKE '%' || :query || '%' OR
-            c.barcode_value LIKE '%' || :query || '%'
+            c.barcode_value LIKE '%' || :query || '%' OR
+            c.specification LIKE '%' || :query || '%' OR
+            c.quantity LIKE '%' || :query || '%' OR
+            c.date LIKE '%' || :query || '%' OR
+            c.supplier LIKE '%' || :query || '%' OR
+            c.raw_ocr_text LIKE '%' || :query || '%' OR
+            z.name LIKE '%' || :query || '%'
         )
         ORDER BY c.imported_at DESC LIMIT 300
     """)
