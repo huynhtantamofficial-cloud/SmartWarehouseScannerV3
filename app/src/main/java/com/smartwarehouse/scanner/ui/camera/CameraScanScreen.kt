@@ -1,12 +1,22 @@
 package com.smartwarehouse.scanner.ui.camera
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.MotionEvent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.*
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,7 +26,15 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -32,9 +50,11 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.smartwarehouse.scanner.ocr.OcrFrameAnalyzer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 @Composable
 fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewModel()) {
@@ -49,6 +69,20 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPermission = it }
     LaunchedEffect(Unit) { if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA) }
 
+    var flashGreen by remember { mutableStateOf(false) }
+    val toneGen = remember { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100) }.getOrNull() }
+    DisposableEffect(Unit) { onDispose { runCatching { toneGen?.release() } } }
+
+    LaunchedEffect(uiState.scanSuccessTick) {
+        if (uiState.scanSuccessTick > 0) {
+            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }
+            triggerHaptic(context)
+            flashGreen = true
+            delay(550L)
+            flashGreen = false
+        }
+    }
+
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.Default) {
@@ -58,10 +92,11 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                     val en = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
                     val bc = BarcodeScanning.getClient()
                     val zhText = runCatching { zh.process(img).await().text }.getOrDefault("")
-                    val enText = if (zhText.isBlank()) runCatching { en.process(img).await().text }.getOrDefault("") else ""
+                    val enText = runCatching { en.process(img).await().text }.getOrDefault("")
                     val barcode = runCatching { bc.process(img).await().firstOrNull()?.rawValue.orEmpty() }.getOrDefault("")
                     zh.close(); en.close(); bc.close()
-                    viewModel.onGalleryImageScanned(if (zhText.isNotBlank()) zhText else enText, barcode, uri)
+                    val merged = (zhText.lines() + enText.lines()).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
+                    viewModel.onGalleryImageScanned(merged, barcode, uri)
                 }.onFailure { viewModel.onAnalyzerError(it) }
             }
         }
@@ -78,7 +113,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     val analyzer = remember {
         OcrFrameAnalyzer(
             isPausedProvider = { viewModel.uiState.value.isPaused },
-            onResult = { raw, bc -> viewModel.onOcrFrame(raw, bc) { previewViewRef?.bitmap } },
+            onResult = { raw, bc, croppedBmp -> viewModel.onOcrFrame(raw, bc, croppedBmp) },
             onError = viewModel::onAnalyzerError
         )
     }
@@ -86,27 +121,139 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
+    LaunchedEffect(boundCamera, previewViewRef, uiState.isPaused) {
+        while (true) {
+            delay(1600L)
+            val cam = boundCamera
+            val pv = previewViewRef
+            if (cam != null && pv != null && !uiState.isPaused && pv.width > 0 && pv.height > 0) {
+                runCatching {
+                    val point = pv.meteringPointFactory.createPoint(pv.width * 0.5f, pv.height * 0.41f)
+                    val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                        .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                        .build()
+                    cam.cameraControl.startFocusAndMetering(action)
+                }
+            }
+        }
+    }
+
     DisposableEffect(Unit) { onDispose { analyzer.close(); cameraExecutor.shutdown() } }
+
+    val frameColor by animateColorAsState(
+        targetValue = when {
+            flashGreen -> Color(0xFF00E676)
+            uiState.status == ScanStatus.RECOGNIZED -> Color(0xFFFFD600)
+            uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFFF9100)
+            else -> Color.White
+        },
+        label = "frameColor"
+    )
 
     Box(Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
-                val previewView = PreviewView(ctx).also { previewViewRef = it }
+                val previewView = PreviewView(ctx).apply {
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                    setOnTouchListener { v, event ->
+                        if (event.action == MotionEvent.ACTION_UP) {
+                            val pt = meteringPointFactory.createPoint(event.x, event.y)
+                            val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .build()
+                            boundCamera?.cameraControl?.startFocusAndMetering(act)
+                            v.performClick()
+                        }
+                        true
+                    }
+                }.also { previewViewRef = it }
+
                 ProcessCameraProvider.getInstance(ctx).also { future ->
                     future.addListener({
                         val provider = future.get()
                         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
                         val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
                             .also { it.setAnalyzer(cameraExecutor, analyzer) }
                         provider.unbindAll()
-                        boundCamera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        val cam = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        boundCamera = cam
+                        previewView.post {
+                            if (previewView.width > 0 && previewView.height > 0) {
+                                val pt = previewView.meteringPointFactory.createPoint(previewView.width * 0.5f, previewView.height * 0.41f)
+                                val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                                    .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                                    .build()
+                                cam.cameraControl.startFocusAndMetering(act)
+                            }
+                        }
                     }, ContextCompat.getMainExecutor(ctx))
                 }
                 previewView
             }
         )
+
+        Canvas(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        ) {
+            drawRect(Color.Black.copy(alpha = 0.58f))
+
+            val boxLeft = size.width * 0.06f
+            val boxTop = size.height * 0.24f
+            val boxWidth = size.width * 0.88f
+            val boxHeight = size.height * 0.34f
+            val corner = 18.dp.toPx()
+
+            drawRoundRect(
+                color = Color.Transparent,
+                topLeft = Offset(boxLeft, boxTop),
+                size = Size(boxWidth, boxHeight),
+                cornerRadius = CornerRadius(corner, corner),
+                blendMode = BlendMode.Clear
+            )
+
+            drawRoundRect(
+                color = frameColor.copy(alpha = 0.55f),
+                topLeft = Offset(boxLeft, boxTop),
+                size = Size(boxWidth, boxHeight),
+                cornerRadius = CornerRadius(corner, corner),
+                style = Stroke(width = 2.dp.toPx())
+            )
+
+            val bracketLen = 28.dp.toPx()
+            val strokeW = 4.5.dp.toPx()
+            val right = boxLeft + boxWidth
+            val bottom = boxTop + boxHeight
+
+            drawLine(frameColor, Offset(boxLeft, boxTop + bracketLen), Offset(boxLeft, boxTop), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(boxLeft, boxTop), Offset(boxLeft + bracketLen, boxTop), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(right - bracketLen, boxTop), Offset(right, boxTop), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(right, boxTop), Offset(right, boxTop + bracketLen), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(boxLeft, bottom - bracketLen), Offset(boxLeft, bottom), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(boxLeft, bottom), Offset(boxLeft + bracketLen, bottom), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(right - bracketLen, bottom), Offset(right, bottom), strokeW, StrokeCap.Round)
+            drawLine(frameColor, Offset(right, bottom - bracketLen), Offset(right, bottom), strokeW, StrokeCap.Round)
+        }
+
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = Color.Black.copy(alpha = 0.6f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 68.dp)
+        ) {
+            Text(
+                "Canh tem gọn vào khung • Tự lấy nét & quét 5x",
+                color = Color.White,
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+            )
+        }
 
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
@@ -122,14 +269,14 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
         }
 
         Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            val badgeColor = when (uiState.status) {
-                ScanStatus.SAVED -> Color(0xFF2E7D32)
-                ScanStatus.ERROR -> Color(0xFFC62828)
-                ScanStatus.PAUSED -> Color(0xFF616161)
-                ScanStatus.DUPLICATE_HOLD -> Color(0xFFEF6C00)
+            val badgeColor = when {
+                flashGreen || uiState.status == ScanStatus.SAVED -> Color(0xFF2E7D32)
+                uiState.status == ScanStatus.ERROR -> Color(0xFFC62828)
+                uiState.status == ScanStatus.PAUSED -> Color(0xFF616161)
+                uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFEF6C00)
                 else -> Color(0xFF1565C0)
             }
-            Surface(shape = RoundedCornerShape(12.dp), color = badgeColor.copy(alpha = 0.9f)) {
+            Surface(shape = RoundedCornerShape(12.dp), color = badgeColor.copy(alpha = 0.92f)) {
                 Text(uiState.statusMessage, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(12.dp))
             }
 
@@ -137,7 +284,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 Card(Modifier.fillMaxWidth()) {
                     Row(Modifier.padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("Mã: ${c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue } }}", fontWeight = FontWeight.Bold)
+                            Text("Mã: ${c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue.ifBlank { "Raw OCR" } } }}", fontWeight = FontWeight.Bold)
                             if (c.quantity.isNotBlank() || c.lotNumber.isNotBlank()) {
                                 Text("SL: ${c.quantity} - Lot: ${c.lotNumber}", style = MaterialTheme.typography.bodySmall)
                             }
@@ -166,6 +313,24 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                         Text("Quét & Lưu")
                     }
                 }
+            }
+        }
+    }
+}
+
+private fun triggerHaptic(context: Context) {
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+            vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(75L, VibrationEffect.DEFAULT_AMPLITUDE))
+        } else {
+            @Suppress("DEPRECATION")
+            val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                v?.vibrate(VibrationEffect.createOneShot(75L, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                v?.vibrate(75L)
             }
         }
     }

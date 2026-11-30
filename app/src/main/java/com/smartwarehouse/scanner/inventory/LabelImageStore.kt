@@ -15,7 +15,7 @@ object LabelImageStore {
         File(dir(context), "$recordId.jpg")
 
     fun saveBitmap(context: Context, recordId: String, bitmap: Bitmap): File? = runCatching {
-        val maxDim = 1280
+        val maxDim = 1600
         val scale = minOf(1f, maxDim.toFloat() / maxOf(bitmap.width, bitmap.height))
         val resized = if (scale < 1f) {
             Bitmap.createScaledBitmap(
@@ -28,7 +28,7 @@ object LabelImageStore {
 
         val file = imageFile(context, recordId)
         FileOutputStream(file).use { out ->
-            resized.compress(Bitmap.CompressFormat.JPEG, 82, out)
+            resized.compress(Bitmap.CompressFormat.JPEG, 92, out)
         }
         if (resized !== bitmap) resized.recycle()
         file

@@ -48,6 +48,7 @@ fun CartonListScreen(
     var editingCarton by remember { mutableStateOf<CartonEntity?>(null) }
     var viewingCarton by remember { mutableStateOf<CartonEntity?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
+    var dupSummary by remember { mutableStateOf<DuplicateSummary?>(null) }
 
     Scaffold(
         topBar = {
@@ -75,7 +76,16 @@ fun CartonListScreen(
                     },
                     actions = {
                         IconButton(onClick = { showManualDialog = true }) {
-                            Icon(Icons.Default.AddCircleOutline, "Nhập thủ công")
+                        TextButton(onClick = {
+                            val s = viewModel.analyzeDuplicates()
+                            if (s.duplicateCount == 0) feedbackMsg = "Không có tem nào bị trùng trong khu vực này."
+                            else dupSummary = s
+                        }) {
+                            Icon(Icons.Default.AutoDelete, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Xóa trùng")
+                        }
+                        IconButton(onClick = { showManualDialog = true }) {
                         }
                         IconButton(onClick = { showSortMenu = true }) {
                             Icon(Icons.Default.Sort, "Sắp xếp")
@@ -203,6 +213,21 @@ fun CartonListScreen(
                 }
             }
         }
+    }
+
+    dupSummary?.let { s ->
+        AlertDialog(
+            onDismissRequest = { dupSummary = null },
+            title = { Text("Xóa bản quét trùng") },
+            text = { Text("Tìm thấy ${s.duplicateCount} bản quét trùng (${s.groupCount} nhóm tem). Hệ thống sẽ giữ lại 1 bản ảnh nét nhất & đầy đủ văn bản nhất cho mỗi tem, đồng thời xóa các bản thừa.") },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.executeDeduplicate(s) { msg -> feedbackMsg = msg }
+                    dupSummary = null
+                }) { Text("Xóa ${s.duplicateCount} bản thừa") }
+            },
+            dismissButton = { TextButton(onClick = { dupSummary = null }) { Text("Hủy") } }
+        )
     }
 
     if (showManualDialog) {
