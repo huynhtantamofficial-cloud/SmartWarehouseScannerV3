@@ -2,6 +2,7 @@ package com.smartwarehouse.scanner.ui.inventory
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -49,6 +50,7 @@ fun CartonListScreen(
     var viewingCarton by remember { mutableStateOf<CartonEntity?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
     var dupSummary by remember { mutableStateOf<DuplicateSummary?>(null) }
+    var zoomingCarton by remember { mutableStateOf<CartonEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -191,7 +193,7 @@ fun CartonListScreen(
                             }
                             Row(Modifier.fillMaxWidth(), Arrangement.End) {
                                 if (hasImage) {
-                                    TextButton(onClick = { viewingCarton = c }) {
+                                    TextButton(onClick = { zoomingCarton = c }) {
                                         Icon(Icons.Default.Image, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("Ảnh tem")
@@ -240,10 +242,15 @@ fun CartonListScreen(
         )
     }
 
+    zoomingCarton?.let { zc ->
+        ZoomableImageViewerDialog(carton = zc, onDismiss = { zoomingCarton = null })
+    }
+
     viewingCarton?.let { item ->
         CartonDetailDialog(
             carton = item,
             onDismiss = { viewingCarton = null },
+            onZoom = { zoomingCarton = item },
             onEdit = {
                 viewingCarton = null
                 editingCarton = item
@@ -302,6 +309,7 @@ private fun ManualCartonDialog(
 private fun CartonDetailDialog(
     carton: CartonEntity,
     onDismiss: () -> Unit,
+    onZoom: () -> Unit,
     onEdit: () -> Unit
 ) {
     val context = LocalContext.current
@@ -318,7 +326,12 @@ private fun CartonDetailDialog(
                         bitmap = it.asImageBitmap(),
                         contentDescription = "Ảnh tem",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp)
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clickable { onZoom() }
+                    )
+                    OutlinedButton(onClick = onZoom, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.ZoomIn, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Phóng to ảnh toàn màn hình")
                     )
                 } ?: Text("Không có ảnh lưu kèm cho thùng này.", style = MaterialTheme.typography.bodySmall)
 
