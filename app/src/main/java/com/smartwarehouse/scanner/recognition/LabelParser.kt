@@ -21,10 +21,6 @@ data class ParsedLabel(
             lotNumber.isNotBlank() ||
             rawOcrText.trim().length >= 4
 
-    /**
-     * Lọc trùng toàn diện: so sánh tất cả chi tiết của tem.
-     * Chỉ coi là trùng khi toàn bộ các trường khớp nhau.
-     */
     fun fingerprint(): String {
         val norm: (String) -> String = { it.trim().uppercase().replace(Regex("\\s+"), " ") }
         val fields = listOf(
@@ -86,7 +82,7 @@ object LabelParser {
         // 1. Ưu tiên tuyệt đối ô có chữ "Code"
         var codeVal = extractField(
             lines,
-            Regex("(?i)(?:^|\\b)(?:material\\s*code|mat\\.?\\s*code|code\\s*no\\.?|code|编码|物料编码|编号)\\b"),
+            Regex("(?i)(?:(?:^|\\b)(?:material\\s*code|mat\\.?\\s*code|code\\s*no\\.?|code)\\b|编码|物料编码|编号)"),
             Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (codeVal.isBlank()) {
@@ -96,7 +92,7 @@ object LabelParser {
         // 2. Nhãn 料号 / 物料号 / Part No / P/N
         val matByLabel = extractField(
             lines,
-            Regex("(?i)(?:料号|物料号|part\\s*no\\.?|p/n)"),
+            Regex("(?i)(?:料号|物料号|\\bpart\\s*no\\.?|\\bp/n\\b)"),
             Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
 
@@ -106,32 +102,37 @@ object LabelParser {
         // 3. Tên sản phẩm (Name / 品名)
         val productName = extractField(
             lines,
-            Regex("(?i)(?:^|\\b)(?:product\\s*name|item\\s*name|name|品名|物料名称|产品名称)\\b")
+            Regex("(?i)(?:(?:^|\\b)(?:product\\s*name|item\\s*name|name)\\b|品名|物料名称|产品名称)")
         )
 
         // 4. Quy cách (Spec)
         val specification = extractField(
             lines,
-            Regex("(?i)(?:^|\\b)(?:specification|spec\\.?|model|规格|型号)\\b")
+            Regex("(?i)(?:(?:^|\\b)(?:specification|spec\\.?|model)\\b|规格|型号)")
         )
 
         // 5. Số lượng (QTY / Quantity / 数量) + Đơn vị (Unit)
-        val qtyNum = extractField(
+        val qtyRaw = extractField(
             lines,
-            Regex("(?i)\\b(?:qty|quantity|数量|數量)\\b"),
-            Regex("\\b\\d+(?:[.,]\\d+)?\\b")
+            Regex("(?i)(?:\\b(?:qty|quantity)\\b|数量|數量)"),
+            Regex("(?i)\\b\\d+(?:[.,]\\d+)?(?:\\s*(?:PCS|EA|BOX|SET|KG|G|M|ROLL|BAG|个|件|箱))?")
         )
         val unit = extractField(
             lines,
-            Regex("(?i)\\b(?:unit|单位)\\b"),
+            Regex("(?i)(?:\\bunit\\b|单位)"),
             Regex("(?i)\\b(?:PCS|EA|BOX|SET|KG|G|M|ROLL|BAG|个|件|箱)\\b")
         )
-        val quantity = if (qtyNum.isNotBlank() && unit.isNotBlank()) "$qtyNum $unit" else qtyNum
+        val quantity = when {
+            qtyRaw.isBlank() -> ""
+            Regex("(?i)[A-Za-z个件箱]").containsMatchIn(qtyRaw) -> qtyRaw
+            unit.isNotBlank() -> "$qtyRaw $unit"
+            else -> qtyRaw
+        }
 
         // 6. Số PO / Packing No
         var poNumber = extractField(
             lines,
-            Regex("(?i)\\b(?:p\\.?o\\.?\\s*(?:no\\.?|number)?|order\\s*no\\.?|pack\\s*no\\.?|订单号|采购单号)\\b"),
+            Regex("(?i)(?:\\b(?:p\\.?o\\.?\\s*(?:no\\.?|number)?|order\\s*no\\.?|pack\\s*no\\.?)\\b|订单号|采购单号)"),
             Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (poNumber.isBlank()) {
@@ -141,7 +142,7 @@ object LabelParser {
         // 7. Số Lot / 批号
         var lotNumber = extractField(
             lines,
-            Regex("(?i)\\b(?:lot\\s*(?:no\\.?|number)?|batch\\s*(?:no\\.?)?|批号|批次)\\b"),
+            Regex("(?i)(?:\\b(?:lot\\s*(?:no\\.?|number)?|batch\\s*(?:no\\.?)?)\\b|批号|批次)"),
             Regex("[A-Za-z0-9][A-Za-z0-9._/-]{2,}")
         )
         if (lotNumber.isBlank()) {
@@ -152,14 +153,14 @@ object LabelParser {
         val date = Regex("\\b20\\d{2}[-/.]\\d{1,2}[-/.]\\d{1,2}\\b").find(rawText)?.value
             ?: extractField(
                 lines,
-                Regex("(?i)\\b(?:mfg\\.?\\s*date|prod\\.?\\s*date|date\\s*code|date|日期|生产日期)\\b"),
+                Regex("(?i)(?:\\b(?:mfg\\.?\\s*date|prod\\.?\\s*date|date\\s*code|date)\\b|日期|生产日期)"),
                 Regex("[0-9]{2,4}[./-][0-9]{1,2}[./-][0-9]{1,4}|\\b\\d{4,6}\\b")
             )
 
         // 9. Nhà cung cấp (Supplier)
         val supplier = extractField(
             lines,
-            Regex("(?i)(?:^|\\b)(?:supplier|vendor|maker|供应商|厂商)\\b")
+            Regex("(?i)(?:(?:^|\\b)(?:supplier|vendor|maker)\\b|供应商|厂商)")
         )
 
         return ParsedLabel(
