@@ -75,17 +75,20 @@ fun CartonListScreen(
                         }
                     },
                     actions = {
-                        IconButton(onClick = { showManualDialog = true }) {
                         TextButton(onClick = {
                             val s = viewModel.analyzeDuplicates()
-                            if (s.duplicateCount == 0) feedbackMsg = "Không có tem nào bị trùng trong khu vực này."
-                            else dupSummary = s
+                            if (s.duplicateCount == 0) {
+                                feedbackMsg = "Không có tem nào bị trùng trong khu vực này."
+                            } else {
+                                dupSummary = s
+                            }
                         }) {
                             Icon(Icons.Default.AutoDelete, null, Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Xóa trùng")
                         }
                         IconButton(onClick = { showManualDialog = true }) {
+                            Icon(Icons.Default.AddCircleOutline, "Nhập thủ công")
                         }
                         IconButton(onClick = { showSortMenu = true }) {
                             Icon(Icons.Default.Sort, "Sắp xếp")
@@ -174,10 +177,7 @@ fun CartonListScreen(
                             }
                             if (c.productName.isNotBlank()) Text("SP: ${c.productName}", style = MaterialTheme.typography.bodyMedium)
                             if (c.specification.isNotBlank()) Text("Spec: ${c.specification}", style = MaterialTheme.typography.bodySmall)
-                            Text(
-                                "SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} | Lot: ${c.lotNumber.ifBlank { "-" }}",
-                                style = MaterialTheme.typography.bodySmall
-                            )
+                            Text("SL: ${c.quantity.ifBlank { "-" }} | PO: ${c.poNumber.ifBlank { "-" }} | Lot: ${c.lotNumber.ifBlank { "-" }}", style = MaterialTheme.typography.bodySmall)
                             Text("Nhập: ${formatTime(c.importedAt)}", style = MaterialTheme.typography.labelSmall)
                             if (query.isNotBlank()) {
                                 if (c.date.isNotBlank()) Text("Ngày: ${c.date}", style = MaterialTheme.typography.bodySmall)
@@ -189,7 +189,6 @@ fun CartonListScreen(
                                     Text(c.rawOcrText, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-
                             Row(Modifier.fillMaxWidth(), Arrangement.End) {
                                 if (hasImage) {
                                     TextButton(onClick = { viewingCarton = c }) {
@@ -214,7 +213,6 @@ fun CartonListScreen(
             }
         }
     }
-
     dupSummary?.let { s ->
         AlertDialog(
             onDismissRequest = { dupSummary = null },
@@ -300,7 +298,6 @@ private fun ManualCartonDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
 }
-
 @Composable
 private fun CartonDetailDialog(
     carton: CartonEntity,
