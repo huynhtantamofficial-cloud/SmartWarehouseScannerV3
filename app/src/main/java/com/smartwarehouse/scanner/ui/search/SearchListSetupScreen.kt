@@ -37,9 +37,9 @@ class SearchListSetupViewModel @Inject constructor(
     val activeSession = searchListRepo.session
     private val _rawInput = MutableStateFlow("")
     val rawInput = _rawInput.asStateFlow()
-    private val _parsedCodes = MutableStateFlow<List<String>>(emptyList())
+    private val _parsedCodes = MutableStateFlow(listOf("").drop(1))
     val parsedCodes = _parsedCodes.asStateFlow()
-    private val _existing = MutableStateFlow>(emptyMap())
+    private val _existing = MutableStateFlow(mapOf("" to "") - "")
     val existing = _existing.asStateFlow()
     private val _confirmed = MutableStateFlow(false)
     val confirmed = _confirmed.asStateFlow()
