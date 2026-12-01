@@ -7,6 +7,7 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartwarehouse.scanner.database.CartonEntity
+import com.smartwarehouse.scanner.inventory.CartonDeduplicator
 import com.smartwarehouse.scanner.inventory.CartonRepository
 import com.smartwarehouse.scanner.inventory.LabelImageStore
 import com.smartwarehouse.scanner.recognition.LabelParser
@@ -22,17 +23,30 @@ import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import kotlin.math.abs
 
-enum class ScanStatus { SCANNING, RECOGNIZED, SAVING, SAVED, DUPLICATE_HOLD, PAUSED, ERROR }
+enum class ScanStatus { SCANNING, RECOGNIZED, SAVING, SAVED, DUPLICATE_CONFLICT, DUPLICATE_HOLD, PAUSED, ERROR }
+
+data class DuplicateConflictPrompt(
+    val incomingLabel: ParsedLabel,
+    val existingCarton: CartonEntity,
+    val existingZoneName: String,
+    val inStockCount: Int,
+    val exportedCount: Int,
+    val zonesSummary: String
+)
 
 data class CameraUiState(
     val status: ScanStatus = ScanStatus.SCANNING,
     val statusMessage: String = "Đưa tem vào ô khung giữa...",
+    val stockBadgeText: String = "",
     val isPaused: Boolean = false,
     val isAutoScan: Boolean = true,
     val sessionCount: Int = 0,
+    val scanBeepTick: Int = 0,
     val scanSuccessTick: Int = 0,
+    val scanDuplicateTick: Int = 0,
     val previewLabel: ParsedLabel? = null,
-    val lastSavedCarton: CartonEntity? = null
+    val lastSavedCarton: CartonEntity? = null,
+    val duplicateConflict: DuplicateConflictPrompt? = null
 )
 
 private data class BurstSample(
@@ -59,9 +73,10 @@ class CameraViewModel @Inject constructor(
     private val burstSamples = mutableListOf<BurstSample>()
     private var burstStartMs: Long = 0L
     private var emptyFramesCount: Int = 0
-    private var lastSavedKey: String = ""
-    private var lastSavedAtMs: Long = 0L
-    private var isCommittingBurst: Boolean = false
+    private var lastHandledKey: String = ""
+    private var lastHandledAtMs: Long = 0L
+    private var isProcessingBurst: Boolean = false
+    private var pendingDuplicateBitmap: Bitmap? = null
 
     @Synchronized
     private fun clearBurst() {
@@ -73,11 +88,12 @@ class CameraViewModel @Inject constructor(
     fun toggleAutoScan() {
         val nextAuto = !_uiState.value.isAutoScan
         clearBurst()
-        lastSavedKey = ""
+        lastHandledKey = ""
         _uiState.update {
             it.copy(
                 isAutoScan = nextAuto,
                 isPaused = false,
+                duplicateConflict = null,
                 status = ScanStatus.SCANNING,
                 statusMessage = if (nextAuto) "TỰ ĐỘNG: Đưa tem vào ô khung giữa" else "THỦ CÔNG: Bấm nút để chụp & lưu"
             )
@@ -88,7 +104,7 @@ class CameraViewModel @Inject constructor(
         val nextPaused = !_uiState.value.isPaused
         if (!nextPaused) {
             clearBurst()
-            lastSavedKey = ""
+            lastHandledKey = ""
         }
         _uiState.update {
             it.copy(
@@ -102,7 +118,7 @@ class CameraViewModel @Inject constructor(
     @Synchronized
     fun onOcrFrame(rawText: String, barcode: String, frameBitmap: Bitmap? = null) {
         val state = _uiState.value
-        if (state.isPaused || isCommittingBurst) {
+        if (state.isPaused || isProcessingBurst || state.duplicateConflict != null) {
             frameBitmap?.recycle()
             return
         }
@@ -128,7 +144,7 @@ class CameraViewModel @Inject constructor(
                 commitBurstLocked()
                 return
             }
-            if (emptyFramesCount >= 3) lastSavedKey = ""
+            if (emptyFramesCount >= 3) lastHandledKey = ""
             if (burstSamples.isEmpty() && state.status != ScanStatus.SAVING) {
                 _uiState.update { it.copy(status = ScanStatus.SCANNING, statusMessage = "Đưa tem vào ô khung giữa...") }
             }
@@ -138,12 +154,12 @@ class CameraViewModel @Inject constructor(
         emptyFramesCount = 0
         val currentKey = buildQuickKey(parsed)
 
-        if (currentKey.isNotEmpty() && currentKey == lastSavedKey && (now - lastSavedAtMs) < 2500L) {
+        if (currentKey.isNotEmpty() && currentKey == lastHandledKey && (now - lastHandledAtMs) < 2500L) {
             frameBitmap?.recycle()
             _uiState.update {
                 it.copy(
                     status = ScanStatus.DUPLICATE_HOLD,
-                    statusMessage = "Đã ăn tem này! Lia sang tem khác..."
+                    statusMessage = "Đã xử lý tem này! Lia sang tem khác..."
                 )
             }
             return
@@ -168,8 +184,8 @@ class CameraViewModel @Inject constructor(
     }
 
     private fun commitBurstLocked() {
-        if (burstSamples.isEmpty() || isCommittingBurst) return
-        isCommittingBurst = true
+        if (burstSamples.isEmpty() || isProcessingBurst) return
+        isProcessingBurst = true
 
         val samples = burstSamples.toList()
         burstSamples.clear()
@@ -180,10 +196,74 @@ class CameraViewModel @Inject constructor(
         samples.forEach { if (it.bitmap !== bestBitmap) it.bitmap?.recycle() }
 
         val mergedLabel = mergeBurstLabels(samples.map { it.label })
-        lastSavedKey = buildQuickKey(mergedLabel)
-        lastSavedAtMs = System.currentTimeMillis()
+        lastHandledKey = buildQuickKey(mergedLabel)
+        lastHandledAtMs = System.currentTimeMillis()
 
-        saveCarton(mergedLabel, "Quét 5x", directBitmap = bestBitmap)
+        // Kêu TÍT 1 cái ngay khi vừa chụp xong 5x, sau đó kiểm tra hệ thống xem đã có hay chưa
+        _uiState.update {
+            it.copy(
+                status = ScanStatus.SAVING,
+                statusMessage = "TÍT! Đang tra tồn kho & kiểm tra trùng...",
+                scanBeepTick = it.scanBeepTick + 1
+            )
+        }
+
+        viewModelScope.launch {
+            val check = cartonRepository.inspectLabelInWarehouse(mergedLabel)
+            if (check.exactDuplicateCartons.isNotEmpty()) {
+                val firstDup = check.exactDuplicateCartons.first()
+                val dupZoneName = cartonRepository.getZoneName(firstDup.zoneId)
+                pendingDuplicateBitmap?.recycle()
+                pendingDuplicateBitmap = bestBitmap
+                isProcessingBurst = false
+                _uiState.update {
+                    it.copy(
+                        status = ScanStatus.DUPLICATE_CONFLICT,
+                        statusMessage = "TRÙNG TEM! Đang có ${check.inStockCount} thùng trong kho",
+                        stockBadgeText = "Tồn kho mã này: ${check.inStockCount} thùng (Đã xuất: ${check.exportedCount})",
+                        scanDuplicateTick = it.scanDuplicateTick + 1,
+                        duplicateConflict = DuplicateConflictPrompt(
+                            incomingLabel = mergedLabel,
+                            existingCarton = firstDup,
+                            existingZoneName = dupZoneName,
+                            inStockCount = check.inStockCount,
+                            exportedCount = check.exportedCount,
+                            zonesSummary = check.zoneSummary
+                        )
+                    )
+                }
+            } else {
+                saveCartonInternal(mergedLabel, "Quét 5x", directBitmap = bestBitmap, priorInStock = check.inStockCount, priorExported = check.exportedCount)
+            }
+        }
+    }
+
+    fun confirmAddDuplicateAnyway() {
+        val conflict = _uiState.value.duplicateConflict ?: return
+        val bmp = pendingDuplicateBitmap
+        pendingDuplicateBitmap = null
+        lastHandledAtMs = System.currentTimeMillis()
+        _uiState.update { it.copy(duplicateConflict = null) }
+        saveCartonInternal(
+            label = conflict.incomingLabel,
+            source = "Thêm trùng",
+            directBitmap = bmp,
+            priorInStock = conflict.inStockCount,
+            priorExported = conflict.exportedCount
+        )
+    }
+
+    fun skipDuplicateCarton() {
+        pendingDuplicateBitmap?.recycle()
+        pendingDuplicateBitmap = null
+        lastHandledAtMs = System.currentTimeMillis()
+        _uiState.update {
+            it.copy(
+                duplicateConflict = null,
+                status = ScanStatus.SCANNING,
+                statusMessage = "Đã bỏ qua bản trùng. Mời quét thùng tiếp theo..."
+            )
+        }
     }
 
     private fun mergeBurstLabels(labels: List<ParsedLabel>): ParsedLabel {
@@ -215,9 +295,9 @@ class CameraViewModel @Inject constructor(
     }
 
     private fun buildQuickKey(p: ParsedLabel): String {
-        val code = (p.materialCode.ifBlank { p.code }).uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val code = CartonDeduplicator.normalizeCode(p.materialCode.ifBlank { p.code })
         if (code.length >= 4) return "C:$code"
-        val bc = p.barcodeValue.uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val bc = CartonDeduplicator.normalizeCode(p.barcodeValue)
         if (bc.length >= 4) return "B:$bc"
         return p.rawOcrText.uppercase().replace(Regex("\\s+"), "").take(24)
     }
@@ -252,7 +332,10 @@ class CameraViewModel @Inject constructor(
             return
         }
         val bmp = runCatching { captureBitmap?.invoke() }.getOrNull()
-        saveCarton(label, "Thủ công", directBitmap = bmp)
+        viewModelScope.launch {
+            val check = cartonRepository.inspectLabelInWarehouse(label)
+            saveCartonInternal(label, "Thủ công", directBitmap = bmp, priorInStock = check.inStockCount, priorExported = check.exportedCount)
+        }
     }
 
     fun onGalleryImageScanned(rawText: String, barcode: String, imageUri: Uri? = null) {
@@ -261,17 +344,21 @@ class CameraViewModel @Inject constructor(
             _uiState.update { it.copy(status = ScanStatus.ERROR, statusMessage = "Ảnh không có chữ/mã hợp lệ") }
             return
         }
-        saveCarton(parsed, "Thư viện", imageUri = imageUri)
+        viewModelScope.launch {
+            val check = cartonRepository.inspectLabelInWarehouse(parsed)
+            saveCartonInternal(parsed, "Thư viện", imageUri = imageUri, priorInStock = check.inStockCount, priorExported = check.exportedCount)
+        }
     }
 
-    private fun saveCarton(
+    private fun saveCartonInternal(
         label: ParsedLabel,
         source: String,
         directBitmap: Bitmap? = null,
-        imageUri: Uri? = null
+        imageUri: Uri? = null,
+        priorInStock: Int = 0,
+        priorExported: Int = 0
     ) {
         viewModelScope.launch {
-            _uiState.update { it.copy(status = ScanStatus.SAVING, statusMessage = "Đang lưu bản nét nhất...") }
             cartonRepository.saveScannedCarton(zoneId, label)
                 .onSuccess { saved ->
                     withContext(Dispatchers.IO) {
@@ -283,12 +370,14 @@ class CameraViewModel @Inject constructor(
                             }
                         }
                     }
-                    isCommittingBurst = false
+                    isProcessingBurst = false
+                    val newInStock = priorInStock + 1
                     val code = saved.materialCode.ifBlank { saved.code.ifBlank { saved.barcodeValue.ifBlank { "Đã lưu tem" } } }
                     _uiState.update {
                         it.copy(
                             status = ScanStatus.SAVED,
-                            statusMessage = "TÍT! Đã lưu ($source):$code",
+                            statusMessage = "OK! Đã lưu ($source): $code",
+                            stockBadgeText = "Hệ thống hiện có: $newInStock thùng đang lưu" + if (priorExported > 0) " ($priorExported đã xuất)" else "",
                             sessionCount = it.sessionCount + 1,
                             scanSuccessTick = it.scanSuccessTick + 1,
                             lastSavedCarton = saved
@@ -297,7 +386,7 @@ class CameraViewModel @Inject constructor(
                 }
                 .onFailure { err ->
                     directBitmap?.recycle()
-                    isCommittingBurst = false
+                    isProcessingBurst = false
                     _uiState.update { it.copy(status = ScanStatus.ERROR, statusMessage = "Lỗi lưu: ${err.message}") }
                 }
         }
@@ -308,7 +397,7 @@ class CameraViewModel @Inject constructor(
         viewModelScope.launch {
             cartonRepository.deleteCarton(last.recordId, zoneId)
             LabelImageStore.imageFile(appContext, last.recordId).delete()
-            lastSavedKey = ""
+            lastHandledKey = ""
             _uiState.update {
                 it.copy(
                     lastSavedCarton = null,
@@ -320,12 +409,13 @@ class CameraViewModel @Inject constructor(
     }
 
     fun onAnalyzerError(t: Throwable) {
-        isCommittingBurst = false
+        isProcessingBurst = false
         _uiState.update { it.copy(status = ScanStatus.ERROR, statusMessage = "Lỗi OCR: ${t.localizedMessage}") }
     }
 
     override fun onCleared() {
         clearBurst()
+        pendingDuplicateBitmap?.recycle()
         super.onCleared()
     }
 }

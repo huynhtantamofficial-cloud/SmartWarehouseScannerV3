@@ -49,7 +49,9 @@ fun CartonListScreen(
     var editingCarton by remember { mutableStateOf<CartonEntity?>(null) }
     var viewingCarton by remember { mutableStateOf<CartonEntity?>(null) }
     var feedbackMsg by remember { mutableStateOf<String?>(null) }
-    var dupSummary by remember { mutableStateOf<DuplicateSummary?>(null) }
+    var dupSummary by remember { mutableStateOf<DuplicatePlan?>(null) }
+    val autoNotice by viewModel.autoDedupNotice.collectAsStateWithLifecycle()
+    LaunchedEffect(autoNotice) { if (autoNotice != null) { feedbackMsg = autoNotice; viewModel.autoDedupNotice.value = null } }
     var zoomingCarton by remember { mutableStateOf<CartonEntity?>(null) }
 
     Scaffold(

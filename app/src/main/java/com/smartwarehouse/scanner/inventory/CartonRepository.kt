@@ -1,15 +1,20 @@
 package com.smartwarehouse.scanner.inventory
 
+import android.content.Context
 import androidx.room.withTransaction
 import com.smartwarehouse.scanner.database.*
 import com.smartwarehouse.scanner.recognition.ParsedLabel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
 class CartonRepository @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val db: SmartWarehouseDatabase,
     private val cartonDao: CartonDao,
     private val zoneDao: WarehouseZoneDao,
@@ -19,6 +24,42 @@ class CartonRepository @Inject constructor(
     fun searchGlobal(query: String): Flow<List<CartonWithZone>> = cartonDao.searchAllCartons(query.trim())
     fun observeHistory(): Flow<List<AuditHistoryEntity>> = historyDao.observeRecentHistory()
     suspend fun getZoneName(zoneId: String): String = zoneDao.getZoneById(zoneId)?.name ?: "Khu vực"
+
+    suspend fun inspectLabelInWarehouse(label: ParsedLabel): ScanInventoryCheck {
+        val allActive = cartonDao.getAllCartonsOnce().filter { it.status != CartonStatus.DELETED }
+        val family = allActive.filter { CartonDeduplicator.isSameMaterialFamily(label, it) }
+        val exactDups = family.filter { CartonDeduplicator.isLabelDuplicateOfCarton(label, it) }
+            .sortedByDescending { it.importedAt }
+
+        val inStock = family.count { it.status == CartonStatus.IN_STOCK }
+        val exported = family.count { it.status == CartonStatus.EXPORTED }
+        val zoneNames = family.map { it.zoneId }.distinct().map { getZoneName(it) }.joinToString(", ")
+
+        return ScanInventoryCheck(
+            matchingMaterialCartons = family,
+            exactDuplicateCartons = exactDups,
+            inStockCount = inStock,
+            exportedCount = exported,
+            zoneSummary = zoneNames
+        )
+    }
+
+    suspend fun autoDeduplicateZone(zoneId: String): DuplicatePlan {
+        val zoneCartons = cartonDao.getAllCartonsOnce()
+            .filter { it.zoneId == zoneId && it.status != CartonStatus.DELETED }
+        val plan = CartonDeduplicator.buildDeduplicatePlan(zoneCartons) { id ->
+            val f = LabelImageStore.imageFile(appContext, id)
+            if (f.exists()) f.length() else 0L
+        }
+        if (plan.duplicateCount > 0) {
+            plan.mergedWinners.forEach { updateCarton(it) }
+            deleteMultiple(plan.idsToDelete, zoneId)
+            withContext(Dispatchers.IO) {
+                plan.idsToDelete.forEach { LabelImageStore.imageFile(appContext, it).delete() }
+            }
+        }
+        return plan
+    }
 
     suspend fun saveScannedCarton(zoneId: String, label: ParsedLabel): Result<CartonEntity> = runCatching {
         val now = System.currentTimeMillis()

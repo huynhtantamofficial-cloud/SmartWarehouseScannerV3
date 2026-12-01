@@ -53,6 +53,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.text.SimpleDateFormat
+import java.util.*
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -73,16 +75,27 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     val toneGen = remember { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100) }.getOrNull() }
     DisposableEffect(Unit) { onDispose { runCatching { toneGen?.release() } } }
 
+    LaunchedEffect(uiState.scanBeepTick) {
+        if (uiState.scanBeepTick > 0) {
+            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 140) }
+            triggerHaptic(context, isError = false)
+        }
+    }
+
     LaunchedEffect(uiState.scanSuccessTick) {
         if (uiState.scanSuccessTick > 0) {
-            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 160) }
-            triggerHaptic(context)
             flashGreen = true
-            delay(550L)
+            delay(600L)
             flashGreen = false
         }
     }
 
+    LaunchedEffect(uiState.scanDuplicateTick) {
+        if (uiState.scanDuplicateTick > 0) {
+            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 260) }
+            triggerHaptic(context, isError = true)
+        }
+    }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.Default) {
@@ -112,7 +125,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
     val analyzer = remember {
         OcrFrameAnalyzer(
-            isPausedProvider = { viewModel.uiState.value.isPaused },
+            isPausedProvider = { viewModel.uiState.value.isPaused || viewModel.uiState.value.duplicateConflict != null },
             onResult = { raw, bc, croppedBmp -> viewModel.onOcrFrame(raw, bc, croppedBmp) },
             onError = viewModel::onAnalyzerError
         )
@@ -121,12 +134,12 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
 
-    LaunchedEffect(boundCamera, previewViewRef, uiState.isPaused) {
+    LaunchedEffect(boundCamera, previewViewRef, uiState.isPaused, uiState.duplicateConflict) {
         while (true) {
             delay(1600L)
             val cam = boundCamera
             val pv = previewViewRef
-            if (cam != null && pv != null && !uiState.isPaused && pv.width > 0 && pv.height > 0) {
+            if (cam != null && pv != null && !uiState.isPaused && uiState.duplicateConflict == null && pv.width > 0 && pv.height > 0) {
                 runCatching {
                     val point = pv.meteringPointFactory.createPoint(pv.width * 0.5f, pv.height * 0.41f)
                     val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
@@ -142,6 +155,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
 
     val frameColor by animateColorAsState(
         targetValue = when {
+            uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.duplicateConflict != null -> Color(0xFFFF1744)
             flashGreen -> Color(0xFF00E676)
             uiState.status == ScanStatus.RECOGNIZED -> Color(0xFFFFD600)
             uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFFF9100)
@@ -194,7 +208,6 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 previewView
             }
         )
-
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -217,11 +230,11 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             )
 
             drawRoundRect(
-                color = frameColor.copy(alpha = 0.55f),
+                color = frameColor.copy(alpha = 0.65f),
                 topLeft = Offset(boxLeft, boxTop),
                 size = Size(boxWidth, boxHeight),
                 cornerRadius = CornerRadius(corner, corner),
-                style = Stroke(width = 2.dp.toPx())
+                style = Stroke(width = 2.5.dp.toPx())
             )
 
             val bracketLen = 28.dp.toPx()
@@ -242,13 +255,10 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
         Surface(
             shape = RoundedCornerShape(16.dp),
             color = Color.Black.copy(alpha = 0.6f),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 68.dp)
+            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp)
         ) {
             Text(
-                "Canh tem gọn vào khung • Tự lấy nét & quét 5x",
+                "Canh tem vào khung • Tự lấy nét & tra tồn kho",
                 color = Color.White,
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -267,17 +277,21 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 }
             }
         }
-
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val badgeColor = when {
+                uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.status == ScanStatus.ERROR -> Color(0xFFC62828)
                 flashGreen || uiState.status == ScanStatus.SAVED -> Color(0xFF2E7D32)
-                uiState.status == ScanStatus.ERROR -> Color(0xFFC62828)
                 uiState.status == ScanStatus.PAUSED -> Color(0xFF616161)
                 uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFEF6C00)
                 else -> Color(0xFF1565C0)
             }
-            Surface(shape = RoundedCornerShape(12.dp), color = badgeColor.copy(alpha = 0.92f)) {
-                Text(uiState.statusMessage, color = Color.White, fontWeight = FontWeight.SemiBold, modifier = Modifier.fillMaxWidth().padding(12.dp))
+            Surface(shape = RoundedCornerShape(12.dp), color = badgeColor.copy(alpha = 0.94f)) {
+                Column(Modifier.fillMaxWidth().padding(12.dp)) {
+                    Text(uiState.statusMessage, color = Color.White, fontWeight = FontWeight.Bold)
+                    if (uiState.stockBadgeText.isNotBlank()) {
+                        Text(uiState.stockBadgeText, color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
             }
 
             uiState.lastSavedCarton?.let { c ->
@@ -316,22 +330,61 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             }
         }
     }
+
+    uiState.duplicateConflict?.let { conflict ->
+        val ex = conflict.existingCarton
+        val fmt = remember { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()) }
+        val displayCode = ex.materialCode.ifBlank { ex.code.ifBlank { ex.barcodeValue.ifBlank { "Không rõ mã" } } }
+
+        AlertDialog(
+            onDismissRequest = viewModel::skipDuplicateCarton,
+            icon = { Icon(Icons.Default.Warning, null, tint = Color(0xFFD32F2F)) },
+            title = { Text("Cảnh báo: Tem đã từng quét!", color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = RoundedCornerShape(8.dp), color = Color(0xFFFFEBEE), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp)) {
+                            Text("Tồn kho hiện tại của mã này:", fontWeight = FontWeight.Bold, color = Color(0xFFB71C1C), style = MaterialTheme.typography.labelLarge)
+                            Text("• Đang lưu: ${conflict.inStockCount} thùng | Đã xuất: ${conflict.exportedCount} thùng", color = Color(0xFFB71C1C), style = MaterialTheme.typography.bodySmall)
+                            if (conflict.zonesSummary.isNotBlank()) {
+                                Text("• Vị trí: ${conflict.zonesSummary}", color = Color(0xFFB71C1C), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                    Text("Bản đang có trong hệ thống:", fontWeight = FontWeight.SemiBold)
+                    Text("• Mã: $displayCode", style = MaterialTheme.typography.bodySmall)
+                    Text("• Vị trí: ${conflict.existingZoneName} (${if (ex.status == "IN_STOCK") "Đang lưu" else "Đã xuất"})", style = MaterialTheme.typography.bodySmall)
+                    if (ex.quantity.isNotBlank()) Text("• Số lượng: ${ex.quantity}", style = MaterialTheme.typography.bodySmall)
+                    if (ex.poNumber.isNotBlank()) Text("• PO / Pack: ${ex.poNumber}", style = MaterialTheme.typography.bodySmall)
+                    if (ex.lotNumber.isNotBlank()) Text("• Lot: ${ex.lotNumber}", style = MaterialTheme.typography.bodySmall)
+                    Text("• Quét lúc: ${fmt.format(Date(ex.importedAt))}", style = MaterialTheme.typography.labelSmall)
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Text("Bạn có muốn thêm thùng này vào kho nữa không?", fontWeight = FontWeight.Medium)
+                }
+            },
+            confirmButton = {
+                Button(onClick = viewModel::skipDuplicateCarton, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))) {
+                    Text("Bỏ qua (Không thêm)")
+                }
+            },
+            dismissButton = {
+                OutlinedButton(onClick = viewModel::confirmAddDuplicateAnyway) { Text("Vẫn thêm vào kho") }
+            }
+        )
+    }
 }
 
-private fun triggerHaptic(context: Context) {
+private fun triggerHaptic(context: Context, isError: Boolean) {
     runCatching {
+        val pattern = if (isError) longArrayOf(0, 120, 80, 160) else longArrayOf(0, 75)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vm?.defaultVibrator?.vibrate(VibrationEffect.createOneShot(75L, VibrationEffect.DEFAULT_AMPLITUDE))
+            vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
         } else {
             @Suppress("DEPRECATION")
             val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                v?.vibrate(VibrationEffect.createOneShot(75L, VibrationEffect.DEFAULT_AMPLITUDE))
-            } else {
-                @Suppress("DEPRECATION")
-                v?.vibrate(75L)
-            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) v?.vibrate(VibrationEffect.createWaveform(pattern, -1))
+            else @Suppress("DEPRECATION") v?.vibrate(if (isError) 250L else 75L)
         }
     }
 }
