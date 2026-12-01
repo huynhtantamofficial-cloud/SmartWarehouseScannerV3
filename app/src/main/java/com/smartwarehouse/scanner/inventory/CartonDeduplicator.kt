@@ -180,6 +180,28 @@ object CartonDeduplicator {
         return isSamePhysicalCarton(temp, existing)
     }
 
+    fun matchesTargetCode(targetRaw: String, label: ParsedLabel): Boolean {
+        val target = normalizeCode(targetRaw)
+        if (target.length < 3) return false
+        val candidates = listOf(label.materialCode, label.code, label.barcodeValue, label.poNumber, label.lotNumber)
+            .map { normalizeCode(it) }.filter { it.isNotEmpty() }
+        if (candidates.any { it == target || it.contains(target) || (target.length >= 8 && it.length >= 8 && editDistance(it, target) <= 1) }) return true
+        val normRaw = normalizeCode(label.rawOcrText)
+        if (normRaw.contains(target)) return true
+        return tokensOf(label.rawOcrText).any { it == target || (target.length >= 9 && it.length >= 9 && editDistance(it, target) <= 1) }
+    }
+
+    fun matchesTargetCodeInCarton(targetRaw: String, c: CartonEntity): Boolean {
+        val target = normalizeCode(targetRaw)
+        if (target.length < 3) return false
+        val candidates = listOf(c.materialCode, c.code, c.barcodeValue, c.poNumber, c.lotNumber)
+            .map { normalizeCode(it) }.filter { it.isNotEmpty() }
+        if (candidates.any { it == target || it.contains(target) || (target.length >= 8 && it.length >= 8 && editDistance(it, target) <= 1) }) return true
+        val normRaw = normalizeCode(c.rawOcrText)
+        if (normRaw.contains(target)) return true
+        return tokensOf(c.rawOcrText).any { it == target || (target.length >= 9 && it.length >= 9 && editDistance(it, target) <= 1) }
+    }
+
     fun isSameMaterialFamily(label: ParsedLabel, existing: CartonEntity): Boolean {
         val c1 = primaryCodeOf(label)
         val c2 = primaryCodeOf(existing)

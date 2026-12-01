@@ -25,6 +25,22 @@ class CartonRepository @Inject constructor(
     fun observeHistory(): Flow<List<AuditHistoryEntity>> = historyDao.observeRecentHistory()
     suspend fun getZoneName(zoneId: String): String = zoneDao.getZoneById(zoneId)?.name ?: "Khu vực"
 
+    suspend fun findExistingMatchesForTargets(targets: List<String>): Map<String, String> {
+        if (targets.isEmpty()) return emptyMap()
+        val allActive = cartonDao.getAllCartonsOnce().filter { it.status != CartonStatus.DELETED }
+        val zoneCache = mutableMapOf<String, String>()
+        val result = mutableMapOf<String, String>()
+        for (t in targets) {
+            val hit = allActive.firstOrNull { CartonDeduplicator.matchesTargetCodeInCarton(t, it) }
+            if (hit != null) {
+                val zName = zoneCache.getOrPut(hit.zoneId) { getZoneName(hit.zoneId) }
+                val st = if (hit.status == CartonStatus.IN_STOCK) "Đang lưu" else "Đã xuất"
+                result[t] = "$zName ($st)"
+            }
+        }
+        return result
+    }
+
     suspend fun inspectLabelInWarehouse(label: ParsedLabel): ScanInventoryCheck {
         val allActive = cartonDao.getAllCartonsOnce().filter { it.status != CartonStatus.DELETED }
         val family = allActive.filter { CartonDeduplicator.isSameMaterialFamily(label, it) }

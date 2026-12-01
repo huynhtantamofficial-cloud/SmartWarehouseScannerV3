@@ -29,6 +29,7 @@ fun ZoneListScreen(
     onOpenCamera: (String) -> Unit,
     onOpenCartons: (String) -> Unit,
     onOpenGlobalSearch: () -> Unit,
+    onOpenSearchList: () -> Unit = {},
     onOpenHistory: () -> Unit,
     onOpenBackup: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -47,6 +48,11 @@ fun ZoneListScreen(
             TopAppBar(
                 title = { Text("Kho hàng V3", fontWeight = FontWeight.Bold) },
                 actions = {
+                    TextButton(onClick = onOpenSearchList) {
+                        Icon(Icons.Default.PlaylistAddCheck, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Tìm List")
+                    }
                     IconButton(onClick = onOpenGlobalSearch) { Icon(Icons.Default.Search, "Tìm") }
                     IconButton(onClick = onOpenHistory) { Icon(Icons.Default.History, "Lịch sử") }
                     IconButton(onClick = onOpenBackup) { Icon(Icons.Default.Backup, "Sao lưu") }

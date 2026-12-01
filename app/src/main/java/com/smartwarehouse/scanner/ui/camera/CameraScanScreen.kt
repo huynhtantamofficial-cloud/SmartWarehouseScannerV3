@@ -20,7 +20,10 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -67,6 +70,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val searchSession by viewModel.searchSession.collectAsStateWithLifecycle()
 
     var hasPermission by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -75,39 +79,24 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     LaunchedEffect(Unit) { if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA) }
 
     var flashGreen by remember { mutableStateOf(false) }
+    var showSearchChecklist by remember { mutableStateOf(false) }
     var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     val toneGen = remember { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100) }.getOrNull() }
     DisposableEffect(Unit) { onDispose { runCatching { toneGen?.release() } } }
 
-    LaunchedEffect(focusRingPoint) {
-        if (focusRingPoint != null) {
-            delay(1100L)
-            focusRingPoint = null
-        }
-    }
-
+    LaunchedEffect(focusRingPoint) { if (focusRingPoint != null) { delay(1100L); focusRingPoint = null } }
     LaunchedEffect(uiState.scanBeepTick) {
-        if (uiState.scanBeepTick > 0) {
-            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 140) }
-            triggerHaptic(context, isError = false)
-        }
+        if (uiState.scanBeepTick > 0) { runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_BEEP, 140) }; triggerHaptic(context, 0) }
     }
-
+    LaunchedEffect(uiState.scanTargetHitTick) {
+        if (uiState.scanTargetHitTick > 0) { delay(180L); runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_ACK, 300) }; triggerHaptic(context, 2) }
+    }
     LaunchedEffect(uiState.scanSuccessTick) {
-        if (uiState.scanSuccessTick > 0) {
-            flashGreen = true
-            delay(650L)
-            flashGreen = false
-        }
+        if (uiState.scanSuccessTick > 0) { flashGreen = true; delay(700L); flashGreen = false }
     }
-
     LaunchedEffect(uiState.scanDuplicateTick) {
-        if (uiState.scanDuplicateTick > 0) {
-            runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 260) }
-            triggerHaptic(context, isError = true)
-        }
+        if (uiState.scanDuplicateTick > 0) { runCatching { toneGen?.startTone(ToneGenerator.TONE_PROP_NACK, 260) }; triggerHaptic(context, 1) }
     }
-
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.Default) {
@@ -143,13 +132,14 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
 
     val frameColor by animateColorAsState(
         targetValue = when {
+            uiState.status == ScanStatus.TARGET_FOUND || flashGreen -> Color(0xFF00E676)
             uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.duplicateConflict != null -> Color(0xFFFF1744)
-            flashGreen -> Color(0xFF00E676)
             uiState.isBusy -> Color(0xFFFFD600)
             else -> Color.White
         },
         label = "frameColor"
     )
+
     Box(Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -161,32 +151,27 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                             focusRingPoint = Offset(event.x, event.y)
                             val pt = meteringPointFactory.createPoint(event.x, event.y)
                             val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                                .setAutoCancelDuration(4, TimeUnit.SECONDS)
-                                .build()
+                                .setAutoCancelDuration(4, TimeUnit.SECONDS).build()
                             boundCamera?.cameraControl?.startFocusAndMetering(act)
                             v.performClick()
                         }
                         true
                     }
                 }
-
                 ProcessCameraProvider.getInstance(ctx).also { future ->
                     future.addListener({
                         val provider = future.get()
                         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-                        val capture = ImageCapture.Builder()
-                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-                            .build()
+                        val capture = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
                         imageCaptureRef = capture
                         provider.unbindAll()
                         val cam = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
                         boundCamera = cam
                         previewView.post {
                             if (previewView.width > 0 && previewView.height > 0) {
-                                val pt = previewView.meteringPointFactory.createPoint(previewView.width * 0.5f, previewView.height * 0.41f)
+                                val pt = previewView.meteringPointFactory.createPoint(previewView.width * 0.5f, previewView.height * 0.43f)
                                 val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
-                                    .build()
+                                    .setAutoCancelDuration(3, TimeUnit.SECONDS).build()
                                 cam.cameraControl.startFocusAndMetering(act)
                             }
                         }
@@ -195,35 +180,18 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 previewView
             }
         )
-
         Canvas(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            modifier = Modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         ) {
-            drawRect(Color.Black.copy(alpha = 0.55f))
-
+            drawRect(Color.Black.copy(alpha = 0.52f))
             val boxLeft = size.width * 0.06f
-            val boxTop = size.height * 0.24f
+            val boxTop = size.height * 0.22f
             val boxWidth = size.width * 0.88f
-            val boxHeight = size.height * 0.34f
+            val boxHeight = size.height * 0.42f
             val corner = 18.dp.toPx()
 
-            drawRoundRect(
-                color = Color.Transparent,
-                topLeft = Offset(boxLeft, boxTop),
-                size = Size(boxWidth, boxHeight),
-                cornerRadius = CornerRadius(corner, corner),
-                blendMode = BlendMode.Clear
-            )
-
-            drawRoundRect(
-                color = frameColor.copy(alpha = 0.65f),
-                topLeft = Offset(boxLeft, boxTop),
-                size = Size(boxWidth, boxHeight),
-                cornerRadius = CornerRadius(corner, corner),
-                style = Stroke(width = 2.5.dp.toPx())
-            )
+            drawRoundRect(Color.Transparent, Offset(boxLeft, boxTop), Size(boxWidth, boxHeight), CornerRadius(corner, corner), blendMode = BlendMode.Clear)
+            drawRoundRect(frameColor.copy(alpha = 0.65f), Offset(boxLeft, boxTop), Size(boxWidth, boxHeight), CornerRadius(corner, corner), style = Stroke(2.5.dp.toPx()))
 
             val bracketLen = 28.dp.toPx()
             val strokeW = 4.5.dp.toPx()
@@ -240,45 +208,60 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             drawLine(frameColor, Offset(right, bottom - bracketLen), Offset(right, bottom), strokeW, StrokeCap.Round)
 
             focusRingPoint?.let { pt ->
-                drawCircle(
-                    color = Color(0xFF00E676),
-                    radius = 34.dp.toPx(),
-                    center = pt,
-                    style = Stroke(width = 2.5.dp.toPx())
-                )
+                drawCircle(Color(0xFF00E676), radius = 34.dp.toPx(), center = pt, style = Stroke(2.5.dp.toPx()))
             }
         }
 
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = Color.Black.copy(alpha = 0.6f),
-            modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp)
+        Column(
+            modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Text(
-                "Chạm màn hình để lấy nét • Bấm CHỤP để lưu & tra kho",
-                color = Color.White,
-                style = MaterialTheme.typography.labelMedium,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-            )
-        }
-
-        Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
-            Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.65f)) {
-                Text("Đã chụp: ${uiState.sessionCount}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
+                Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.68f)) {
+                    val zoneLabel = uiState.currentZoneName.ifBlank { "Kho" }
+                    Text("$zoneLabel • Đã chụp: ${uiState.sessionCount}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalIconButton(onClick = { galleryLauncher.launch("image/*") }) { Icon(Icons.Default.PhotoLibrary, "Thư viện") }
+                    FilledTonalIconButton(onClick = { torchOn = !torchOn; boundCamera?.cameraControl?.enableTorch(torchOn) }) {
+                        Icon(if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff, "Flash")
+                    }
+                }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilledTonalIconButton(onClick = { galleryLauncher.launch("image/*") }) { Icon(Icons.Default.PhotoLibrary, "Thư viện") }
-                FilledTonalIconButton(onClick = { torchOn = !torchOn; boundCamera?.cameraControl?.enableTorch(torchOn) }) {
-                    Icon(if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff, "Flash")
+
+            if (searchSession.isActive) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF1B5E20).copy(alpha = 0.9f),
+                    modifier = Modifier.fillMaxWidth().clickable { showSearchChecklist = true }
+                ) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text(
+                            "List cần tìm: Đã có ${searchSession.foundCount}/${searchSession.totalCount} mã (Bấm xem)",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                        Icon(Icons.Default.Checklist, null, tint = Color.White, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (uiState.targetHitBanner.isNotBlank()) {
+                Surface(shape = RoundedCornerShape(12.dp), color = Color(0xFF00C853)) {
+                    Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.CheckCircle, null, tint = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text(uiState.targetHitBanner, color = Color.White, fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
 
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val badgeColor = when {
                 uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.status == ScanStatus.ERROR -> Color(0xFFC62828)
-                flashGreen || uiState.status == ScanStatus.SAVED -> Color(0xFF2E7D32)
+                uiState.status == ScanStatus.TARGET_FOUND || flashGreen || uiState.status == ScanStatus.SAVED -> Color(0xFF2E7D32)
                 uiState.isBusy -> Color(0xFFEF6C00)
                 else -> Color(0xFF1565C0)
             }
@@ -293,12 +276,10 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
 
             uiState.lastSavedCarton?.let { c ->
                 Card(Modifier.fillMaxWidth()) {
-                    Row(Modifier.padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Row(Modifier.padding(10.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("Mã: ${c.materialCode.ifBlank { c.code.ifBlank { c.barcodeValue.ifBlank { "Raw OCR" } } }}", fontWeight = FontWeight.Bold)
-                            if (c.quantity.isNotBlank() || c.lotNumber.isNotBlank()) {
-                                Text("SL: ${c.quantity} - Lot: ${c.lotNumber}", style = MaterialTheme.typography.bodySmall)
-                            }
+                            if (c.quantity.isNotBlank() || c.lotNumber.isNotBlank()) Text("SL: ${c.quantity} - Lot: ${c.lotNumber}", style = MaterialTheme.typography.bodySmall)
                         }
                         TextButton(onClick = viewModel::undoLastCarton) { Text("Xóa nhầm", color = MaterialTheme.colorScheme.error) }
                     }
@@ -308,12 +289,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             Button(
                 onClick = {
                     val cap = imageCaptureRef ?: return@Button
-                    captureCroppedPhoto(
-                        imageCapture = cap,
-                        executor = cameraExecutor,
-                        onCaptured = { bmp -> viewModel.onPhotoCaptured(bmp) },
-                        onError = { err -> viewModel.onCaptureError(err) }
-                    )
+                    captureCroppedPhoto(cap, cameraExecutor, viewModel::onPhotoCaptured, viewModel::onCaptureError)
                 },
                 enabled = !uiState.isBusy,
                 shape = RoundedCornerShape(16.dp),
@@ -321,13 +297,32 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             ) {
                 Icon(Icons.Default.CameraAlt, null, modifier = Modifier.size(26.dp))
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    if (uiState.isBusy) "ĐANG ĐỌC TEM..." else "CHỤP & QUÉT TEM",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
+                Text(if (uiState.isBusy) "ĐANG XỬ LÝ TEM..." else "CHỤP & QUÉT TEM", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             }
         }
+    }
+
+    if (showSearchChecklist) {
+        AlertDialog(
+            onDismissRequest = { showSearchChecklist = false },
+            title = { Text("Tiến độ List tìm (${searchSession.foundCount}/${searchSession.totalCount})") },
+            text = {
+                LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(searchSession.items, key = { it.code }) { item ->
+                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                            Text(item.code, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Text(
+                                if (item.found) "ĐÃ CÓ (${item.foundZoneName})" else "Chưa thấy",
+                                color = if (item.found) Color(0xFF2E7D32) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = if (item.found) FontWeight.Bold else FontWeight.Normal,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSearchChecklist = false }) { Text("Đóng") } }
+        )
     }
 
     uiState.duplicateConflict?.let { conflict ->
@@ -345,9 +340,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                         Column(Modifier.padding(10.dp)) {
                             Text("Tồn kho hiện tại của mã này:", fontWeight = FontWeight.Bold, color = Color(0xFFB71C1C), style = MaterialTheme.typography.labelLarge)
                             Text("• Đang lưu: ${conflict.inStockCount} thùng | Đã xuất: ${conflict.exportedCount} thùng", color = Color(0xFFB71C1C), style = MaterialTheme.typography.bodySmall)
-                            if (conflict.zonesSummary.isNotBlank()) {
-                                Text("• Vị trí: ${conflict.zonesSummary}", color = Color(0xFFB71C1C), style = MaterialTheme.typography.bodySmall)
-                            }
+                            if (conflict.zonesSummary.isNotBlank()) Text("• Vị trí: ${conflict.zonesSummary}", color = Color(0xFFB71C1C), style = MaterialTheme.typography.bodySmall)
                         }
                     }
                     Text("Bản đang có trong hệ thống:", fontWeight = FontWeight.SemiBold)
@@ -362,22 +355,15 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 }
             },
             confirmButton = {
-                Button(onClick = viewModel::skipDuplicateCarton, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))) {
-                    Text("Bỏ qua (Không thêm)")
-                }
+                Button(onClick = viewModel::skipDuplicateCarton, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFD32F2F))) { Text("Bỏ qua (Không thêm)") }
             },
-            dismissButton = {
-                OutlinedButton(onClick = viewModel::confirmAddDuplicateAnyway) { Text("Vẫn thêm vào kho") }
-            }
+            dismissButton = { OutlinedButton(onClick = viewModel::confirmAddDuplicateAnyway) { Text("Vẫn thêm vào kho") } }
         )
     }
 }
 
 private fun captureCroppedPhoto(
-    imageCapture: ImageCapture,
-    executor: Executor,
-    onCaptured: (Bitmap) -> Unit,
-    onError: (String) -> Unit
+    imageCapture: ImageCapture, executor: Executor, onCaptured: (Bitmap) -> Unit, onError: (String) -> Unit
 ) {
     imageCapture.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
         override fun onCaptureSuccess(image: ImageProxy) {
@@ -386,10 +372,7 @@ private fun captureCroppedPhoto(
                 val bytes = ByteArray(buffer.remaining())
                 buffer.get(bytes)
                 val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                if (rawBmp == null) {
-                    onError("Không giải mã được ảnh vừa chụp")
-                    return
-                }
+                if (rawBmp == null) { onError("Không giải mã được ảnh"); return }
                 val rot = image.imageInfo.rotationDegrees
                 val upright = if (rot == 0) rawBmp else {
                     val m = Matrix().apply { postRotate(rot.toFloat()) }
@@ -398,9 +381,9 @@ private fun captureCroppedPhoto(
                     r
                 }
                 val left = (upright.width * 0.04f).toInt().coerceAtLeast(0)
-                val top = (upright.height * 0.22f).toInt().coerceAtLeast(0)
+                val top = (upright.height * 0.20f).toInt().coerceAtLeast(0)
                 val cropW = (upright.width * 0.92f).toInt().coerceAtMost(upright.width - left).coerceAtLeast(1)
-                val cropH = (upright.height * 0.38f).toInt().coerceAtMost(upright.height - top).coerceAtLeast(1)
+                val cropH = (upright.height * 0.45f).toInt().coerceAtMost(upright.height - top).coerceAtLeast(1)
                 val cropped = Bitmap.createBitmap(upright, left, top, cropW, cropH)
                 if (cropped !== upright) upright.recycle()
                 onCaptured(cropped)
@@ -410,16 +393,17 @@ private fun captureCroppedPhoto(
                 image.close()
             }
         }
-
-        override fun onError(exception: ImageCaptureException) {
-            onError("Lỗi chụp ảnh: ${exception.message}")
-        }
+        override fun onError(exception: ImageCaptureException) { onError("Lỗi chụp ảnh: ${exception.message}") }
     })
 }
 
-private fun triggerHaptic(context: Context, isError: Boolean) {
+private fun triggerHaptic(context: Context, mode: Int) {
     runCatching {
-        val pattern = if (isError) longArrayOf(0, 120, 80, 160) else longArrayOf(0, 75)
+        val pattern = when (mode) {
+            2 -> longArrayOf(0, 100, 70, 100, 70, 220)
+            1 -> longArrayOf(0, 120, 80, 160)
+            else -> longArrayOf(0, 75)
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
             vm?.defaultVibrator?.vibrate(VibrationEffect.createWaveform(pattern, -1))
@@ -427,7 +411,7 @@ private fun triggerHaptic(context: Context, isError: Boolean) {
             @Suppress("DEPRECATION")
             val v = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) v?.vibrate(VibrationEffect.createWaveform(pattern, -1))
-            else @Suppress("DEPRECATION") v?.vibrate(if (isError) 250L else 75L)
+            else @Suppress("DEPRECATION") v?.vibrate(150L)
         }
     }
 }
