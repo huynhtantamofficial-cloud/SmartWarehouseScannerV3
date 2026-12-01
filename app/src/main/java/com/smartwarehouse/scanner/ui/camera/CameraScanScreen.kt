@@ -220,7 +220,7 @@ private fun captureCroppedPhoto(imageCapture: ImageCapture, executor: Executor, 
                 val buf = image.planes[0].buffer; val bytes = ByteArray(buf.remaining()); buf.get(bytes)
                 val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return
                 val rot = image.imageInfo.rotationDegrees
-                val up = if (rot == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rot.toFloat()) }, true).also { if (it !== raw) raw.recycle() }
+                val up = if (rot == 0) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, android.graphics.Matrix().apply { postRotate(rot.toFloat()) }, true).also { if (it !== raw) raw.recycle() }
                 val l = (up.width * 0.04f).toInt(); val t = (up.height * 0.20f).toInt()
                 val w = (up.width * 0.92f).toInt().coerceAtMost(up.width - l); val h = (up.height * 0.45f).toInt().coerceAtMost(up.height - t)
                 val crop = Bitmap.createBitmap(up, l, t, w, h).also { if (it !== up) up.recycle() }
