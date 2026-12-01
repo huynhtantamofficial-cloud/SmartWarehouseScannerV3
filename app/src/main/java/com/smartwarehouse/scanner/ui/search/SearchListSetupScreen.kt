@@ -1,5 +1,4 @@
 package com.smartwarehouse.scanner.ui.search
-
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -27,15 +26,9 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import javax.inject.Inject
-
 @HiltViewModel
-class SearchListSetupViewModel @Inject constructor(
-    private val warehouseRepo: WarehouseRepository,
-    private val cartonRepo: CartonRepository,
-    private val searchListRepo: SearchListRepository
-) : ViewModel() {
-    val zones: StateFlow<List<ZoneWithStats>> = warehouseRepo.observeZones("")
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+class SearchListSetupViewModel @Inject constructor(private val warehouseRepo: WarehouseRepository, private val cartonRepo: CartonRepository, private val searchListRepo: SearchListRepository) : ViewModel() {
+    val zones: StateFlow<List<ZoneWithStats>> = warehouseRepo.observeZones("").stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val activeSession: StateFlow<ActiveSearchSession> = searchListRepo.session
     private val _rawInput = MutableStateFlow("")
     val rawInput: StateFlow<String> = _rawInput.asStateFlow()
@@ -45,42 +38,15 @@ class SearchListSetupViewModel @Inject constructor(
     val existingMatches: StateFlow> = _existingMatches.asStateFlow()
     private val _isConfirmedStep = MutableStateFlow(false)
     val isConfirmedStep: StateFlow<Boolean> = _isConfirmedStep.asStateFlow()
-    fun updateRawInput(text: String) {
-        _rawInput.value = text
-        _isConfirmedStep.value = false
-        val codes = searchListRepo.parseRawCodes(text)
-        _parsedCodes.value = codes
-        viewModelScope.launch { _existingMatches.value = cartonRepo.findExistingMatchesForTargets(codes) }
-    }
-
+    fun updateRawInput(text: String) { _rawInput.value = text; _isConfirmedStep.value = false; val codes = searchListRepo.parseRawCodes(text); _parsedCodes.value = codes; viewModelScope.launch { _existingMatches.value = cartonRepo.findExistingMatchesForTargets(codes) } }
     fun confirmParsedList() { if (_parsedCodes.value.isNotEmpty()) _isConfirmedStep.value = true }
-
-    fun startWithExistingZone(zId: String, zName: String, go: (String) -> Unit) {
-        searchListRepo.startSearchSession(_parsedCodes.value, zId, zName, _existingMatches.value)
-        go(zId)
-    }
-
-    fun startWithNewZone(name: String, go: (String) -> Unit) {
-        val c = name.trim()
-        if (c.isEmpty()) return
-        viewModelScope.launch {
-            warehouseRepo.createZone(c, "Tìm theo list").onSuccess { z ->
-                searchListRepo.startSearchSession(_parsedCodes.value, z.recordId, z.name, _existingMatches.value)
-                go(z.recordId)
-            }
-        }
-    }
-
+    fun startWithExistingZone(zId: String, zName: String, go: (String) -> Unit) { searchListRepo.startSearchSession(_parsedCodes.value, zId, zName, _existingMatches.value); go(zId) }
+    fun startWithNewZone(name: String, go: (String) -> Unit) { val c = name.trim(); if (c.isEmpty()) return; viewModelScope.launch { warehouseRepo.createZone(c, "Tìm theo list").onSuccess { z -> searchListRepo.startSearchSession(_parsedCodes.value, z.recordId, z.name, _existingMatches.value); go(z.recordId) } } }
     fun clearActiveSession() { searchListRepo.clearSession() }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SearchListSetupScreen(
-    onBack: () -> Unit,
-    onStartScanInZone: (String) -> Unit,
-    viewModel: SearchListSetupViewModel = hiltViewModel()
-) {
+fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Unit, viewModel: SearchListSetupViewModel = hiltViewModel()) {
     val zones by viewModel.zones.collectAsStateWithLifecycle()
     val activeSession by viewModel.activeSession.collectAsStateWithLifecycle()
     val rawInput by viewModel.rawInput.collectAsStateWithLifecycle()
@@ -90,24 +56,9 @@ fun SearchListSetupScreen(
     var selectedZoneId by remember { mutableStateOf("") }
     var newZoneName by remember { mutableStateOf("") }
     var createNewZoneMode by remember { mutableStateOf(false) }
-
-    LaunchedEffect(zones) {
-        if (selectedZoneId.isEmpty() && zones.isNotEmpty()) selectedZoneId = zones.first().recordId
-        if (zones.isEmpty()) createNewZoneMode = true
-    }
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Tìm hàng theo List", fontWeight = FontWeight.Bold) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") } }
-            )
-        }
-    ) { pad ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-            contentPadding = PaddingValues(vertical = 12.dp)
-        ) {
+    LaunchedEffect(zones) { if (selectedZoneId.isEmpty() && zones.isNotEmpty()) selectedZoneId = zones.first().recordId; if (zones.isEmpty()) createNewZoneMode = true }
+    Scaffold(topBar = { TopAppBar(title = { Text("Tìm hàng theo List", fontWeight = FontWeight.Bold) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") } }) }) { pad ->
+        LazyColumn(modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
             if (activeSession.isActive) {
                 item {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))) {
@@ -117,9 +68,7 @@ fun SearchListSetupScreen(
                                 TextButton(onClick = viewModel::clearActiveSession) { Text("Xóa list cũ", color = MaterialTheme.colorScheme.error) }
                             }
                             Text("Khu vực đang quét: ${activeSession.zoneName}", style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = { onStartScanInZone(activeSession.zoneId) }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Tiếp tục quét & tìm với List này")
-                            }
+                            Button(onClick = { onStartScanInZone(activeSession.zoneId) }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Tiếp tục quét & tìm với List này") }
                         }
                     }
                 }
@@ -127,11 +76,7 @@ fun SearchListSetupScreen(
             item {
                 Text("Bước 1: Dán danh sách mã cần tìm", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
                 Spacer(Modifier.height(4.dp))
-                OutlinedTextField(
-                    value = rawInput, onValueChange = viewModel::updateRawInput,
-                    placeholder = { Text("Dán danh sách mã vào đây (mỗi mã 1 dòng):\n1010163753301\n1010200817015...") },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 220.dp)
-                )
+                OutlinedTextField(value = rawInput, onValueChange = viewModel::updateRawInput, placeholder = { Text("Dán danh sách mã vào đây (mỗi mã 1 dòng):\n1010163753301\n1010200817015...") }, modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 220.dp))
             }
             if (parsedCodes.isNotEmpty()) {
                 item {
@@ -155,9 +100,7 @@ fun SearchListSetupScreen(
                 }
                 item {
                     if (!isConfirmedStep) {
-                        Button(onClick = viewModel::confirmParsedList, modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                            Icon(Icons.Default.CheckCircle, null); Spacer(Modifier.width(8.dp)); Text("Xác nhận danh sách (${parsedCodes.size} mã)")
-                        }
+                        Button(onClick = viewModel::confirmParsedList, modifier = Modifier.fillMaxWidth().height(52.dp)) { Icon(Icons.Default.CheckCircle, null); Spacer(Modifier.width(8.dp)); Text("Xác nhận danh sách (${parsedCodes.size} mã)") }
                     } else {
                         Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -168,20 +111,11 @@ fun SearchListSetupScreen(
                                 }
                                 if (createNewZoneMode || zones.isEmpty()) {
                                     OutlinedTextField(value = newZoneName, onValueChange = { newZoneName = it }, label = { Text("Nhập tên khu vực đang đứng (VD: Dãy 2, Kệ B...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                                    Button(onClick = { viewModel.startWithNewZone(newZoneName, onStartScanInZone) }, enabled = newZoneName.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                                        Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Xác nhận & Bắt đầu quét tìm")
-                                    }
+                                    Button(onClick = { viewModel.startWithNewZone(newZoneName, onStartScanInZone) }, enabled = newZoneName.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth().height(54.dp)) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Xác nhận & Bắt đầu quét tìm") }
                                 } else {
-                                    zones.forEach { z ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            RadioButton(selected = selectedZoneId == z.recordId, onClick = { selectedZoneId = z.recordId })
-                                            Text("${z.name} (Đang lưu: ${z.inStockCount})", modifier = Modifier.weight(1f))
-                                        }
-                                    }
+                                    zones.forEach { z -> Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = selectedZoneId == z.recordId, onClick = { selectedZoneId = z.recordId }); Text("${z.name} (Đang lưu: ${z.inStockCount})", modifier = Modifier.weight(1f)) } }
                                     val chosen = zones.firstOrNull { it.recordId == selectedZoneId }
-                                    Button(onClick = { if (chosen != null) viewModel.startWithExistingZone(chosen.recordId, chosen.name, onStartScanInZone) }, enabled = chosen != null, modifier = Modifier.fillMaxWidth().height(54.dp)) {
-                                        Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Vào quét tại: ${chosen?.name.orEmpty()}")
-                                    }
+                                    Button(onClick = { if (chosen != null) viewModel.startWithExistingZone(chosen.recordId, chosen.name, onStartScanInZone) }, enabled = chosen != null, modifier = Modifier.fillMaxWidth().height(54.dp)) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text("Vào quét tại: ${chosen?.name.orEmpty()}") }
                                 }
                             }
                         }
