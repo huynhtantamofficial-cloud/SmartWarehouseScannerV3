@@ -3,6 +3,9 @@ package com.smartwarehouse.scanner.ui.camera
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.os.Build
@@ -48,13 +51,13 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import com.smartwarehouse.scanner.ocr.OcrFrameAnalyzer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import java.text.SimpleDateFormat
 import java.util.*
+import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -72,8 +75,16 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     LaunchedEffect(Unit) { if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA) }
 
     var flashGreen by remember { mutableStateOf(false) }
+    var focusRingPoint by remember { mutableStateOf<Offset?>(null) }
     val toneGen = remember { runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION, 100) }.getOrNull() }
     DisposableEffect(Unit) { onDispose { runCatching { toneGen?.release() } } }
+
+    LaunchedEffect(focusRingPoint) {
+        if (focusRingPoint != null) {
+            delay(1100L)
+            focusRingPoint = null
+        }
+    }
 
     LaunchedEffect(uiState.scanBeepTick) {
         if (uiState.scanBeepTick > 0) {
@@ -85,7 +96,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
     LaunchedEffect(uiState.scanSuccessTick) {
         if (uiState.scanSuccessTick > 0) {
             flashGreen = true
-            delay(600L)
+            delay(650L)
             flashGreen = false
         }
     }
@@ -96,6 +107,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             triggerHaptic(context, isError = true)
         }
     }
+
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
             scope.launch(Dispatchers.Default) {
@@ -110,7 +122,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                     zh.close(); en.close(); bc.close()
                     val merged = (zhText.lines() + enText.lines()).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n")
                     viewModel.onGalleryImageScanned(merged, barcode, uri)
-                }.onFailure { viewModel.onAnalyzerError(it) }
+                }.onFailure { viewModel.onCaptureError("Lỗi đọc ảnh thư viện: ${it.localizedMessage}") }
             }
         }
     }
@@ -122,48 +134,22 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
         return
     }
 
-    var previewViewRef by remember { mutableStateOf<PreviewView?>(null) }
-    val analyzer = remember {
-        OcrFrameAnalyzer(
-            isPausedProvider = { viewModel.uiState.value.isPaused || viewModel.uiState.value.duplicateConflict != null },
-            onResult = { raw, bc, croppedBmp -> viewModel.onOcrFrame(raw, bc, croppedBmp) },
-            onError = viewModel::onAnalyzerError
-        )
-    }
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     var torchOn by remember { mutableStateOf(false) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
+    var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
 
-    LaunchedEffect(boundCamera, previewViewRef, uiState.isPaused, uiState.duplicateConflict) {
-        while (true) {
-            delay(1600L)
-            val cam = boundCamera
-            val pv = previewViewRef
-            if (cam != null && pv != null && !uiState.isPaused && uiState.duplicateConflict == null && pv.width > 0 && pv.height > 0) {
-                runCatching {
-                    val point = pv.meteringPointFactory.createPoint(pv.width * 0.5f, pv.height * 0.41f)
-                    val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                        .setAutoCancelDuration(2, TimeUnit.SECONDS)
-                        .build()
-                    cam.cameraControl.startFocusAndMetering(action)
-                }
-            }
-        }
-    }
-
-    DisposableEffect(Unit) { onDispose { analyzer.close(); cameraExecutor.shutdown() } }
+    DisposableEffect(Unit) { onDispose { cameraExecutor.shutdown() } }
 
     val frameColor by animateColorAsState(
         targetValue = when {
             uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.duplicateConflict != null -> Color(0xFFFF1744)
             flashGreen -> Color(0xFF00E676)
-            uiState.status == ScanStatus.RECOGNIZED -> Color(0xFFFFD600)
-            uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFFF9100)
+            uiState.isBusy -> Color(0xFFFFD600)
             else -> Color.White
         },
         label = "frameColor"
     )
-
     Box(Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -172,33 +158,34 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                     scaleType = PreviewView.ScaleType.FILL_CENTER
                     setOnTouchListener { v, event ->
                         if (event.action == MotionEvent.ACTION_UP) {
+                            focusRingPoint = Offset(event.x, event.y)
                             val pt = meteringPointFactory.createPoint(event.x, event.y)
                             val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                                .setAutoCancelDuration(3, TimeUnit.SECONDS)
+                                .setAutoCancelDuration(4, TimeUnit.SECONDS)
                                 .build()
                             boundCamera?.cameraControl?.startFocusAndMetering(act)
                             v.performClick()
                         }
                         true
                     }
-                }.also { previewViewRef = it }
+                }
 
                 ProcessCameraProvider.getInstance(ctx).also { future ->
                     future.addListener({
                         val provider = future.get()
                         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
-                        val analysis = ImageAnalysis.Builder()
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        val capture = ImageCapture.Builder()
+                            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
                             .build()
-                            .also { it.setAnalyzer(cameraExecutor, analyzer) }
+                        imageCaptureRef = capture
                         provider.unbindAll()
-                        val cam = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+                        val cam = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview, capture)
                         boundCamera = cam
                         previewView.post {
                             if (previewView.width > 0 && previewView.height > 0) {
                                 val pt = previewView.meteringPointFactory.createPoint(previewView.width * 0.5f, previewView.height * 0.41f)
                                 val act = FocusMeteringAction.Builder(pt, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
-                                    .setAutoCancelDuration(2, TimeUnit.SECONDS)
+                                    .setAutoCancelDuration(3, TimeUnit.SECONDS)
                                     .build()
                                 cam.cameraControl.startFocusAndMetering(act)
                             }
@@ -208,12 +195,13 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 previewView
             }
         )
+
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
         ) {
-            drawRect(Color.Black.copy(alpha = 0.58f))
+            drawRect(Color.Black.copy(alpha = 0.55f))
 
             val boxLeft = size.width * 0.06f
             val boxTop = size.height * 0.24f
@@ -250,6 +238,15 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             drawLine(frameColor, Offset(boxLeft, bottom), Offset(boxLeft + bracketLen, bottom), strokeW, StrokeCap.Round)
             drawLine(frameColor, Offset(right - bracketLen, bottom), Offset(right, bottom), strokeW, StrokeCap.Round)
             drawLine(frameColor, Offset(right, bottom - bracketLen), Offset(right, bottom), strokeW, StrokeCap.Round)
+
+            focusRingPoint?.let { pt ->
+                drawCircle(
+                    color = Color(0xFF00E676),
+                    radius = 34.dp.toPx(),
+                    center = pt,
+                    style = Stroke(width = 2.5.dp.toPx())
+                )
+            }
         }
 
         Surface(
@@ -258,7 +255,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 68.dp)
         ) {
             Text(
-                "Canh tem vào khung • Tự lấy nét & tra tồn kho",
+                "Chạm màn hình để lấy nét • Bấm CHỤP để lưu & tra kho",
                 color = Color.White,
                 style = MaterialTheme.typography.labelMedium,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
@@ -268,7 +265,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
         Row(Modifier.fillMaxWidth().statusBarsPadding().padding(12.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             FilledTonalIconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") }
             Surface(shape = RoundedCornerShape(20.dp), color = Color.Black.copy(alpha = 0.65f)) {
-                Text("Đã quét: ${uiState.sessionCount}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                Text("Đã chụp: ${uiState.sessionCount}", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilledTonalIconButton(onClick = { galleryLauncher.launch("image/*") }) { Icon(Icons.Default.PhotoLibrary, "Thư viện") }
@@ -277,12 +274,12 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 }
             }
         }
-        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(16.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             val badgeColor = when {
                 uiState.status == ScanStatus.DUPLICATE_CONFLICT || uiState.status == ScanStatus.ERROR -> Color(0xFFC62828)
                 flashGreen || uiState.status == ScanStatus.SAVED -> Color(0xFF2E7D32)
-                uiState.status == ScanStatus.PAUSED -> Color(0xFF616161)
-                uiState.status == ScanStatus.DUPLICATE_HOLD -> Color(0xFFEF6C00)
+                uiState.isBusy -> Color(0xFFEF6C00)
                 else -> Color(0xFF1565C0)
             }
             Surface(shape = RoundedCornerShape(12.dp), color = badgeColor.copy(alpha = 0.94f)) {
@@ -308,25 +305,27 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
                 }
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = viewModel::toggleAutoScan, modifier = Modifier.weight(1f).height(52.dp)) {
-                    Icon(if (uiState.isAutoScan) Icons.Default.AutoMode else Icons.Default.TouchApp, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (uiState.isAutoScan) "Tự động" else "Thủ công")
-                }
-                if (uiState.isAutoScan) {
-                    Button(onClick = viewModel::togglePause, modifier = Modifier.weight(1f).height(52.dp)) {
-                        Icon(if (uiState.isPaused) Icons.Default.PlayArrow else Icons.Default.Pause, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (uiState.isPaused) "Tiếp tục" else "Tạm dừng")
-                    }
-                } else {
-                    Button(onClick = { viewModel.manualCapture { previewViewRef?.bitmap } }, modifier = Modifier.weight(1f).height(52.dp)) {
-                        Icon(Icons.Default.Camera, null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Quét & Lưu")
-                    }
-                }
+            Button(
+                onClick = {
+                    val cap = imageCaptureRef ?: return@Button
+                    captureCroppedPhoto(
+                        imageCapture = cap,
+                        executor = cameraExecutor,
+                        onCaptured = { bmp -> viewModel.onPhotoCaptured(bmp) },
+                        onError = { err -> viewModel.onCaptureError(err) }
+                    )
+                },
+                enabled = !uiState.isBusy,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth().height(60.dp)
+            ) {
+                Icon(Icons.Default.CameraAlt, null, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    if (uiState.isBusy) "ĐANG ĐỌC TEM..." else "CHỤP & QUÉT TEM",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }
@@ -372,6 +371,50 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
             }
         )
     }
+}
+
+private fun captureCroppedPhoto(
+    imageCapture: ImageCapture,
+    executor: Executor,
+    onCaptured: (Bitmap) -> Unit,
+    onError: (String) -> Unit
+) {
+    imageCapture.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+        override fun onCaptureSuccess(image: ImageProxy) {
+            try {
+                val buffer = image.planes[0].buffer
+                val bytes = ByteArray(buffer.remaining())
+                buffer.get(bytes)
+                val rawBmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                if (rawBmp == null) {
+                    onError("Không giải mã được ảnh vừa chụp")
+                    return
+                }
+                val rot = image.imageInfo.rotationDegrees
+                val upright = if (rot == 0) rawBmp else {
+                    val m = Matrix().apply { postRotate(rot.toFloat()) }
+                    val r = Bitmap.createBitmap(rawBmp, 0, 0, rawBmp.width, rawBmp.height, m, true)
+                    if (r !== rawBmp) rawBmp.recycle()
+                    r
+                }
+                val left = (upright.width * 0.04f).toInt().coerceAtLeast(0)
+                val top = (upright.height * 0.22f).toInt().coerceAtLeast(0)
+                val cropW = (upright.width * 0.92f).toInt().coerceAtMost(upright.width - left).coerceAtLeast(1)
+                val cropH = (upright.height * 0.38f).toInt().coerceAtMost(upright.height - top).coerceAtLeast(1)
+                val cropped = Bitmap.createBitmap(upright, left, top, cropW, cropH)
+                if (cropped !== upright) upright.recycle()
+                onCaptured(cropped)
+            } catch (t: Throwable) {
+                onError("Lỗi xử lý ảnh chụp: ${t.localizedMessage}")
+            } finally {
+                image.close()
+            }
+        }
+
+        override fun onError(exception: ImageCaptureException) {
+            onError("Lỗi chụp ảnh: ${exception.message}")
+        }
+    })
 }
 
 private fun triggerHaptic(context: Context, isError: Boolean) {
