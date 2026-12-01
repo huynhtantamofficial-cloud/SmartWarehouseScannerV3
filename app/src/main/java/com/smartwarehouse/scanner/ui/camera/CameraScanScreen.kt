@@ -96,7 +96,7 @@ fun CameraScanScreen(onBack: () -> Unit, viewModel: CameraViewModel = hiltViewMo
 
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     var torchOn by remember { mutableStateOf(false) }
-    var boundCamera by remember { mutableStateOf<Camera?>(null) }
+        var boundCamera: androidx.camera.core.Camera? by remember { mutableStateOf(null) }
     var imageCaptureRef by remember { mutableStateOf<ImageCapture?>(null) }
     DisposableEffect(Unit) { onDispose { cameraExecutor.shutdown() } }
 
