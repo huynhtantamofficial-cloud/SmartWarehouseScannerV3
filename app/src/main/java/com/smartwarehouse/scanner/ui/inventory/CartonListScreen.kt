@@ -25,6 +25,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.smartwarehouse.scanner.database.CartonEntity
 import com.smartwarehouse.scanner.database.CartonStatus
+import com.smartwarehouse.scanner.inventory.DuplicatePlan
 import com.smartwarehouse.scanner.inventory.LabelImageStore
 import java.text.SimpleDateFormat
 import java.util.*
