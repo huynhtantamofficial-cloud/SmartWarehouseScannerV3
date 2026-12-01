@@ -57,16 +57,10 @@ class SearchListSetupViewModel @Inject constructor(
         _isConfirmedStep.value = false
         val codes = searchListRepo.parseRawCodes(text)
         _parsedCodes.value = codes
-        viewModelScope.launch {
-            _existingMatches.value = cartonRepo.findExistingMatchesForTargets(codes)
-        }
+        viewModelScope.launch { _existingMatches.value = cartonRepo.findExistingMatchesForTargets(codes) }
     }
 
-    fun confirmParsedList() {
-        if (_parsedCodes.value.isNotEmpty()) {
-            _isConfirmedStep.value = true
-        }
-    }
+    fun confirmParsedList() { if (_parsedCodes.value.isNotEmpty()) _isConfirmedStep.value = true }
 
     fun startWithExistingZone(zoneId: String, zoneName: String, onReadyToScan: (String) -> Unit) {
         searchListRepo.startSearchSession(_parsedCodes.value, zoneId, zoneName, _existingMatches.value)
@@ -77,19 +71,15 @@ class SearchListSetupViewModel @Inject constructor(
         val clean = newZoneName.trim()
         if (clean.isEmpty()) return
         viewModelScope.launch {
-            warehouseRepo.createZone(clean, "Tạo khi tìm theo list")
-                .onSuccess { created ->
-                    searchListRepo.startSearchSession(_parsedCodes.value, created.recordId, created.name, _existingMatches.value)
-                    onReadyToScan(created.recordId)
-                }
+            warehouseRepo.createZone(clean, "Tạo khi tìm theo list").onSuccess { created ->
+                searchListRepo.startSearchSession(_parsedCodes.value, created.recordId, created.name, _existingMatches.value)
+                onReadyToScan(created.recordId)
+            }
         }
     }
 
-    fun clearActiveSession() {
-        searchListRepo.clearSession()
-    }
+    fun clearActiveSession() { searchListRepo.clearSession() }
 }
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchListSetupScreen(
@@ -109,9 +99,7 @@ fun SearchListSetupScreen(
     var createNewZoneMode by remember { mutableStateOf(false) }
 
     LaunchedEffect(zones) {
-        if (selectedZoneId.isEmpty() && zones.isNotEmpty()) {
-            selectedZoneId = zones.first().recordId
-        }
+        if (selectedZoneId.isEmpty() && zones.isNotEmpty()) selectedZoneId = zones.first().recordId
         if (zones.isEmpty()) createNewZoneMode = true
     }
 
@@ -135,20 +123,11 @@ fun SearchListSetupScreen(
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9))) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                Text(
-                                    "Đang có List tìm (${activeSession.foundCount}/${activeSession.totalCount} đã có)",
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF1B5E20)
-                                )
-                                TextButton(onClick = viewModel::clearActiveSession) {
-                                    Text("Xóa list cũ", color = MaterialTheme.colorScheme.error)
-                                }
+                                Text("Đang có List tìm (${activeSession.foundCount}/${activeSession.totalCount} đã có)", fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+                                TextButton(onClick = viewModel::clearActiveSession) { Text("Xóa list cũ", color = MaterialTheme.colorScheme.error) }
                             }
                             Text("Khu vực đang quét: ${activeSession.zoneName}", style = MaterialTheme.typography.bodySmall)
-                            Button(
-                                onClick = { onStartScanInZone(activeSession.zoneId) },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            Button(onClick = { onStartScanInZone(activeSession.zoneId) }, modifier = Modifier.fillMaxWidth()) {
                                 Icon(Icons.Default.CameraAlt, null)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Tiếp tục quét & tìm với List này")
@@ -168,15 +147,10 @@ fun SearchListSetupScreen(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 220.dp)
                 )
             }
-
             if (parsedCodes.isNotEmpty()) {
                 item {
                     val alreadyCount = existingMatches.size
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
+                    Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("Hệ thống nhận diện: ${parsedCodes.size} mã cần tìm", fontWeight = FontWeight.Bold)
                             Text(
@@ -208,47 +182,23 @@ fun SearchListSetupScreen(
 
                 item {
                     if (!isConfirmedStep) {
-                        Button(
-                            onClick = viewModel::confirmParsedList,
-                            modifier = Modifier.fillMaxWidth().height(52.dp)
-                        ) {
+                        Button(onClick = viewModel::confirmParsedList, modifier = Modifier.fillMaxWidth().height(52.dp)) {
                             Icon(Icons.Default.CheckCircle, null)
                             Spacer(Modifier.width(8.dp))
                             Text("Xác nhận danh sách (${parsedCodes.size} mã)")
                         }
                     } else {
-                        Card(
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Text("Bước 2: Xác nhận khu vực bạn đang tìm & nhập hàng", fontWeight = FontWeight.Bold)
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(
-                                        selected = !createNewZoneMode && zones.isNotEmpty(),
-                                        onClick = { if (zones.isNotEmpty()) createNewZoneMode = false },
-                                        label = { Text("Chọn khu vực có sẵn") }
-                                    )
-                                    FilterChip(
-                                        selected = createNewZoneMode,
-                                        onClick = { createNewZoneMode = true },
-                                        label = { Text("+ Tạo khu vực mới") }
-                                    )
+                                    FilterChip(selected = !createNewZoneMode && zones.isNotEmpty(), onClick = { if (zones.isNotEmpty()) createNewZoneMode = false }, label = { Text("Chọn khu vực có sẵn") })
+                                    FilterChip(selected = createNewZoneMode, onClick = { createNewZoneMode = true }, label = { Text("+ Tạo khu vực mới") })
                                 }
 
                                 if (createNewZoneMode || zones.isEmpty()) {
-                                    OutlinedTextField(
-                                        value = newZoneName,
-                                        onValueChange = { newZoneName = it },
-                                        label = { Text("Nhập tên khu vực đang đứng (VD: Dãy 2, Kệ B...)") },
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                    Button(
-                                        onClick = { viewModel.startWithNewZone(newZoneName, onStartScanInZone) },
-                                        enabled = newZoneName.trim().isNotEmpty(),
-                                        modifier = Modifier.fillMaxWidth().height(54.dp)
-                                    ) {
+                                    OutlinedTextField(value = newZoneName, onValueChange = { newZoneName = it }, label = { Text("Nhập tên khu vực đang đứng (VD: Dãy 2, Kệ B...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                                    Button(onClick = { viewModel.startWithNewZone(newZoneName, onStartScanInZone) }, enabled = newZoneName.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth().height(54.dp)) {
                                         Icon(Icons.Default.CameraAlt, null)
                                         Spacer(Modifier.width(8.dp))
                                         Text("Xác nhận & Bắt đầu quét tìm")
@@ -256,21 +206,12 @@ fun SearchListSetupScreen(
                                 } else {
                                     zones.forEach { z ->
                                         Row(verticalAlignment = Alignment.CenterVertically) {
-                                            RadioButton(
-                                                selected = selectedZoneId == z.recordId,
-                                                onClick = { selectedZoneId = z.recordId }
-                                            )
+                                            RadioButton(selected = selectedZoneId == z.recordId, onClick = { selectedZoneId = z.recordId })
                                             Text("${z.name} (Đang lưu: ${z.inStockCount})", modifier = Modifier.weight(1f))
                                         }
                                     }
                                     val chosen = zones.firstOrNull { it.recordId == selectedZoneId }
-                                    Button(
-                                        onClick = {
-                                            if (chosen != null) viewModel.startWithExistingZone(chosen.recordId, chosen.name, onStartScanInZone)
-                                        },
-                                        enabled = chosen != null,
-                                        modifier = Modifier.fillMaxWidth().height(54.dp)
-                                    ) {
+                                    Button(onClick = { if (chosen != null) viewModel.startWithExistingZone(chosen.recordId, chosen.name, onStartScanInZone) }, enabled = chosen != null, modifier = Modifier.fillMaxWidth().height(54.dp)) {
                                         Icon(Icons.Default.CameraAlt, null)
                                         Spacer(Modifier.width(8.dp))
                                         Text("Vào quét tại: ${chosen?.name.orEmpty()}")
