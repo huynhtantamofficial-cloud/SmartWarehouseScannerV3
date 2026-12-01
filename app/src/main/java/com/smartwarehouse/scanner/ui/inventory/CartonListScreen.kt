@@ -54,6 +54,7 @@ fun CartonListScreen(
     val autoNotice by viewModel.autoDedupNotice.collectAsStateWithLifecycle()
     LaunchedEffect(autoNotice) { if (autoNotice != null) { feedbackMsg = autoNotice; viewModel.autoDedupNotice.value = null } }
     var zoomingCarton by remember { mutableStateOf<CartonEntity?>(null) }
+    var lensCarton by remember { mutableStateOf<CartonEntity?>(null) }
 
     Scaffold(
         topBar = {
@@ -202,6 +203,9 @@ fun CartonListScreen(
                                         Text("Ảnh tem")
                                     }
                                 }
+                                if (hasImage) {
+                                    TextButton(onClick = { lensCarton = c }) { Text("Chọn chữ", color = MaterialTheme.colorScheme.secondary) }
+                                }
                                 TextButton(onClick = { editingCarton = c }) { Text("Sửa") }
                                 if (c.status == CartonStatus.IN_STOCK) {
                                     TextButton(onClick = { viewModel.exportCarton(c.recordId) }) { Text("Xuất") }
@@ -245,6 +249,9 @@ fun CartonListScreen(
         )
     }
 
+    lensCarton?.let { lc ->
+        LensTextPickerDialog(carton = lc, onDismiss = { lensCarton = null }, onSaveUpdatedCarton = { updated -> viewModel.updateCarton(updated); lensCarton = null; feedbackMsg = "Đã lưu chữ chọn từ ảnh!" })
+    }
     zoomingCarton?.let { zc ->
         ZoomableImageViewerDialog(carton = zc, onDismiss = { zoomingCarton = null })
     }
