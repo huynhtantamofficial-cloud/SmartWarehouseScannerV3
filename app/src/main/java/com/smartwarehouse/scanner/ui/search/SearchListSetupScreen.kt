@@ -73,6 +73,8 @@ fun SearchListSetupScreen(
 ) {
     val zones by vm.zones.collectAsStateWithLifecycle()
     val session by vm.session.collectAsStateWithLifecycle()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var exportMsg by remember { mutableStateOf<String?>(null) }
     var rawText by remember { mutableStateOf("") }
     var batchMev by remember { mutableStateOf(session.batchMev) }
     var selZoneId by remember { mutableStateOf("") }
@@ -86,9 +88,18 @@ fun SearchListSetupScreen(
 
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text("Bảng Excel Tìm & Kiểm Hàng", fontWeight = FontWeight.Bold) },
+            title = { Text("Bảng Kiểm Hàng", fontWeight = FontWeight.Bold) },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") } },
-            actions = { if (session.isActive) TextButton(onClick = vm::clearAll) { Text("Xóa bảng", color = MaterialTheme.colorScheme.error) } }
+            actions = {
+                if (session.isActive) {
+                    TextButton(onClick = {
+                        com.smartwarehouse.scanner.search.ExcelTableImageExporter.exportAndShare(ctx, session)
+                            .onSuccess { exportMsg = "Đã lưu ảnh full cột vào Thư viện & mở chia sẻ!" }
+                            .onFailure { exportMsg = "Lỗi xuất ảnh: ${it.message}" }
+                    }) { Icon(Icons.Default.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Xuất ảnh") }
+                    TextButton(onClick = vm::clearAll) { Text("Xóa", color = MaterialTheme.colorScheme.error) }
+                }
+            }
         )
     }) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad).padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -114,6 +125,13 @@ fun SearchListSetupScreen(
             if (session.isActive) {
                 item {
                     Text("Tiến độ: Đã có ${session.foundCount}/${session.totalCount} mã (Tích ô vuông để bôi đen đã có)", fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+                    Spacer(Modifier.height(6.dp))
+                    exportMsg?.let { Text(it, color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall) }
+                    OutlinedButton(onClick = {
+                        com.smartwarehouse.scanner.search.ExcelTableImageExporter.exportAndShare(ctx, session)
+                            .onSuccess { exportMsg = "Đã lưu ảnh full cột vào Thư viện & mở chia sẻ!" }
+                            .onFailure { exportMsg = "Lỗi xuất ảnh: ${it.message}" }
+                    }, modifier = Modifier.fillMaxWidth()) { Icon(Icons.Default.Share, null, Modifier.size(18.dp)); Spacer(Modifier.width(8.dp)); Text("Chụp & Gửi ảnh bảng cho sếp (Full cột)") }
                     Spacer(Modifier.height(6.dp))
                     val hScroll = rememberScrollState()
                     Column(Modifier.horizontalScroll(hScroll).border(1.dp, Color(0xFF757575))) {
