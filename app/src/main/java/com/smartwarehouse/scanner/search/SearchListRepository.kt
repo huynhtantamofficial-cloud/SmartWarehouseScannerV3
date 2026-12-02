@@ -151,6 +151,7 @@ class SearchListRepository @Inject constructor(@ApplicationContext context: Cont
     }
 
     fun deleteHistoryEntry(id: String) { val next = _history.value.filterNot { it.id == id }; saveHistoryToPrefs(next); _history.value = next }
+    fun removeItem(code: String) { val cur = _session.value; if (!cur.isActive) return; val next = cur.items.filterNot { it.code == code }; if (next.isEmpty()) clearSession() else commit(cur.copy(items = next)) }
     fun clearSession() { prefs.edit().remove("zoneId").remove("zoneName").remove("mev").remove("dateKey").remove("dateLabel").remove("items").apply(); _session.value = ActiveSearchSession() }
 
     private fun itemsToJson(items: List<SearchTargetItem>): JSONArray = JSONArray().apply {

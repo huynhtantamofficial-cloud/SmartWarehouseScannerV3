@@ -86,6 +86,7 @@ class SearchListSetupViewModel @Inject constructor(
     fun updateNote(code: String, note: String) = searchListRepo.updateItemNote(code, note)
     fun archiveNow() = searchListRepo.archiveCurrentSnapshot()
     fun deleteHistory(id: String) = searchListRepo.deleteHistoryEntry(id)
+    fun removeCode(code: String) = searchListRepo.removeItem(code)
     fun clearAll() = searchListRepo.clearSession()
     fun startScanInZone(zId: String, zName: String, go: (String) -> Unit) { searchListRepo.updateSessionZone(zId, zName); go(zId) }
     fun startScanNewZone(newName: String, go: (String) -> Unit) {
@@ -106,6 +107,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var showInputBox by remember { mutableStateOf(!session.isActive) }
     var showHistory by remember { mutableStateOf(false) }
     var editingCell by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var deletingCode by remember { mutableStateOf<String?>(null) }
     var selZoneId by remember { mutableStateOf("") }
     var newZoneName by remember { mutableStateOf("") }
     var newMode by remember { mutableStateOf(false) }
@@ -258,14 +260,18 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                                 if (doneTime.isNotEmpty()) Text("✓ $doneTime", color = Color(0xFFB9F6CA), fontSize = 10.sp, maxLines = 1)
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(start = 38.dp)) {
-                            FastExcelCell("MEV:", item.mevCode, "Nhập MEV", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.45f))
-                            FastExcelCell("Note:", item.note, "Ghi chú...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(0.55f))
+                        Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FastExcelCell("MEV:", item.mevCode, "Nhập MEV", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.42f))
+                            FastExcelCell("Note:", item.note, "Ghi chú...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(0.58f))
+                            Box(Modifier.width(34.dp).height(28.dp).border(0.5.dp, Color(0xFFBDBDBD)).clickable { deletingCode = item.code }, contentAlignment = Alignment.Center) { Icon(Icons.Default.DeleteOutline, "Xóa mã", tint = Color(0xFFEF5350), modifier = Modifier.size(16.dp)) }
                         }
                     }
                 }
             }
         }
+    }
+    deletingCode?.let { target ->
+        AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\" khỏi bảng kiểm hàng này?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null; noticeMsg = "Đã xóa mã $target!" }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
     }
     if (showHistory) {
         val chosen = zones.firstOrNull { it.recordId == selZoneId }
