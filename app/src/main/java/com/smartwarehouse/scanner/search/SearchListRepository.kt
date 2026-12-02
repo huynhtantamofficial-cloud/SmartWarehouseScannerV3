@@ -12,20 +12,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 data class SearchTargetItem(
-    val code: String,
-    val mevCode: String = "",
-    val note: String = "",
-    val found: Boolean = false,
-    val foundZoneName: String = "",
-    val foundAtMs: Long = 0L
+    val code: String, val mevCode: String = "", val note: String = "",
+    val found: Boolean = false, val foundZoneName: String = "",
+    val foundAtMs: Long = 0L, val targetArea: String = ""
 )
 
 data class ActiveSearchSession(
-    val zoneId: String = "",
-    val zoneName: String = "",
-    val batchMev: String = "",
-    val sessionDateKey: String = "",
-    val sessionDateLabel: String = "",
+    val zoneId: String = "", val zoneName: String = "", val batchMev: String = "",
+    val sessionDateKey: String = "", val sessionDateLabel: String = "",
     val items: List<SearchTargetItem> = emptyList()
 ) {
     val isActive: Boolean get() = zoneId.isNotBlank() && items.isNotEmpty()
@@ -34,12 +28,8 @@ data class ActiveSearchSession(
 }
 
 data class DailyHistoryEntry(
-    val id: String,
-    val dateKey: String,
-    val dateLabel: String,
-    val zoneName: String,
-    val archivedAtMs: Long,
-    val items: List<SearchTargetItem>
+    val id: String, val dateKey: String, val dateLabel: String,
+    val zoneName: String, val archivedAtMs: Long, val items: List<SearchTargetItem>
 ) {
     val foundCount: Int get() = items.count { it.found }
     val totalCount: Int get() = items.size
@@ -53,131 +43,85 @@ class SearchListRepository @Inject constructor(@ApplicationContext context: Cont
     private val _session = MutableStateFlow(ActiveSearchSession())
     val session: StateFlow<ActiveSearchSession> = _session.asStateFlow()
 
-    init {
-        _session.value = loadSessionFromPrefs()
-        checkAndRolloverIfNewDay()
-    }
+    init { _session.value = loadSessionFromPrefs(); checkAndRolloverIfNewDay() }
+    private fun todayKey() = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+    private fun todayLabel() = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
+    private fun numKey(c: String) = Regex("^\\d+").find(c)?.value?.toBigIntegerOrNull() ?: BigInteger.valueOf(Long.MAX_VALUE)
+    private fun sortItems(l: List<SearchTargetItem>) = l.sortedWith(compareBy({ it.found }, { numKey(it.code) }, { it.code }))
 
-    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
-    private fun todayLabel(): String = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault()).format(Date())
-    private fun numKey(code: String): BigInteger = Regex("^\\d+").find(code)?.value?.toBigIntegerOrNull() ?: BigInteger.valueOf(Long.MAX_VALUE)
-
-    private fun sortItems(list: List<SearchTargetItem>): List<SearchTargetItem> =
-        list.sortedWith(compareBy({ it.found }, { numKey(it.code) }, { it.code }))
-
-    fun parseRawCodes(rawText: String): List<String> {
-        val set = LinkedHashSet<String>()
+    fun parseStructuredItems(rawText: String): List<SearchTargetItem> {
+        val map = LinkedHashMap<String, SearchTargetItem>()
         rawText.lines().forEach { line ->
-            val cleaned = line.replace(Regex("^\\s*[-*•]?\\s*\\[[xX\\s]?]\\s*"), "").trim()
-            cleaned.split(',', ';', '\t', ' ').map { it.trim() }.filter { it.length >= 3 }.forEach { set.add(it) }
+            val cl = line.replace(Regex("^\\s*[-*•]?\\s*\\[[xX\\s]?]\\s*"), "").trim()
+            if (cl.isEmpty()) return@forEach
+            if (cl.contains("|")) {
+                val p = cl.split("|").map { it.trim() }
+                val code = p.getOrNull(0).orEmpty()
+                if (code.length < 3 || code.startsWith("MÃ", true) || code.startsWith("STT", true)) return@forEach
+                val mev = p.getOrNull(1).orEmpty().let { if (it == "-" || it.equals("N/A", true)) "" else it }
+                val area = p.getOrNull(2).orEmpty().let { if (it == "-" || it.equals("N/A", true)) "" else it }
+                val note = p.drop(3).filter { it.isNotBlank() && it != "-" }.joinToString(" • ")
+                val old = map[code]
+                map[code] = if (old == null) SearchTargetItem(code, mev, note, targetArea = area)
+                else old.copy(mevCode = old.mevCode.ifBlank { mev }, targetArea = old.targetArea.ifBlank { area }, note = listOf(old.note, note).filter { it.isNotBlank() }.distinct().joinToString(" + "))
+            } else {
+                cl.split(',', ';', '\t', ' ').map { it.trim() }.filter { it.length >= 3 }.forEach { map.putIfAbsent(it, SearchTargetItem(it)) }
+            }
         }
-        return set.sortedWith(compareBy({ numKey(it) }, { it }))
+        return sortItems(map.values.toList())
     }
 
     fun checkAndRolloverIfNewDay() {
         val cur = _session.value; val tKey = todayKey()
         if (cur.isActive && cur.sessionDateKey.isNotBlank() && cur.sessionDateKey != tKey) {
-            appendHistoryEntry(DailyHistoryEntry(
-                id = "${cur.sessionDateKey}_${System.currentTimeMillis()}",
-                dateKey = cur.sessionDateKey, dateLabel = cur.sessionDateLabel.ifBlank { cur.sessionDateKey },
-                zoneName = cur.zoneName, archivedAtMs = System.currentTimeMillis(), items = cur.items
-            ))
-            prefs.edit().remove("zoneId").remove("zoneName").remove("mev").remove("dateKey").remove("dateLabel").remove("items").apply()
-            _session.value = ActiveSearchSession()
+            appendHistoryEntry(DailyHistoryEntry("${cur.sessionDateKey}_${System.currentTimeMillis()}", cur.sessionDateKey, cur.sessionDateLabel.ifBlank { cur.sessionDateKey }, cur.zoneName, System.currentTimeMillis(), cur.items))
+            clearSession()
         }
     }
 
-    fun startSearchSession(codes: List<String>, zoneId: String, zoneName: String, preExisting: Map<String, String>, batchMev: String = "") {
-        checkAndRolloverIfNewDay()
-        val now = System.currentTimeMillis(); val oldMap = _session.value.items.associateBy { it.code }
-        val items = sortItems(codes.map { c ->
-            val old = oldMap[c]; val z = preExisting[c]; val isFound = (z != null) || (old?.found == true)
-            SearchTargetItem(
-                code = c, mevCode = old?.mevCode?.ifBlank { batchMev } ?: batchMev, note = old?.note.orEmpty(),
-                found = isFound, foundZoneName = z ?: old?.foundZoneName.orEmpty(),
-                foundAtMs = if (z != null && old?.found != true) now else (old?.foundAtMs ?: if (isFound) now else 0L)
-            )
-        })
+    fun startStructuredSession(parsed: List<SearchTargetItem>, zoneId: String, zoneName: String, preExisting: Map<String, String>, batchMev: String = "") {
+        checkAndRolloverIfNewDay(); val now = System.currentTimeMillis()
+        val items = sortItems(parsed.map { p -> val z = preExisting[p.code]; p.copy(mevCode = p.mevCode.ifBlank { batchMev }, found = z != null, foundZoneName = z.orEmpty(), foundAtMs = if (z != null) now else 0L) })
         commit(ActiveSearchSession(zoneId, zoneName, batchMev, todayKey(), todayLabel(), items))
     }
 
-    fun appendCodesToSession(newCodes: List<String>, fallbackZoneId: String, fallbackZoneName: String, preExisting: Map<String, String>, batchMev: String = "") {
-        checkAndRolloverIfNewDay()
-        val cur = _session.value
-        if (!cur.isActive) { startSearchSession(newCodes, fallbackZoneId, fallbackZoneName, preExisting, batchMev); return }
+    fun appendStructuredItems(parsed: List<SearchTargetItem>, fallbackZoneId: String, fallbackZoneName: String, preExisting: Map<String, String>, batchMev: String = "") {
+        checkAndRolloverIfNewDay(); val cur = _session.value
+        if (!cur.isActive) { startStructuredSession(parsed, fallbackZoneId, fallbackZoneName, preExisting, batchMev); return }
         val now = System.currentTimeMillis(); val map = cur.items.associateBy { it.code }.toMutableMap()
-        newCodes.forEach { c ->
-            val old = map[c]; val z = preExisting[c]
-            if (old == null) {
-                map[c] = SearchTargetItem(c, batchMev.ifBlank { cur.batchMev }, "", z != null, z.orEmpty(), if (z != null) now else 0L)
-            } else {
-                val nextMev = if (old.mevCode.isBlank() && batchMev.isNotBlank()) batchMev else old.mevCode
-                val nextFound = old.found || (z != null)
-                map[c] = old.copy(mevCode = nextMev, found = nextFound, foundZoneName = if (!old.found && z != null) z else old.foundZoneName, foundAtMs = if (!old.found && z != null) now else old.foundAtMs)
-            }
+        parsed.forEach { p ->
+            val old = map[p.code]; val z = preExisting[p.code]; val mevVal = p.mevCode.ifBlank { batchMev.ifBlank { cur.batchMev } }
+            if (old == null) map[p.code] = p.copy(mevCode = mevVal, found = z != null, foundZoneName = z.orEmpty(), foundAtMs = if (z != null) now else 0L)
+            else map[p.code] = old.copy(mevCode = old.mevCode.ifBlank { mevVal }, targetArea = p.targetArea.ifBlank { old.targetArea }, note = listOf(old.note, p.note).filter { it.isNotBlank() }.distinct().joinToString(" • "), found = old.found || z != null, foundZoneName = if (!old.found && z != null) z else old.foundZoneName, foundAtMs = if (!old.found && z != null) now else old.foundAtMs)
         }
         commit(cur.copy(batchMev = batchMev.ifBlank { cur.batchMev }, sessionDateKey = cur.sessionDateKey.ifBlank { todayKey() }, sessionDateLabel = cur.sessionDateLabel.ifBlank { todayLabel() }, items = sortItems(map.values.toList())))
     }
 
     fun toggleItemChecked(code: String) {
-        val cur = _session.value; if (!cur.isActive) return
-        val now = System.currentTimeMillis()
-        val next = sortItems(cur.items.map {
-            if (it.code == code) {
-                val nowFound = !it.found
-                it.copy(found = nowFound, foundZoneName = if (nowFound && it.foundZoneName.isBlank()) "Tích tay" else if (!nowFound) "" else it.foundZoneName, foundAtMs = if (nowFound) now else 0L)
-            } else it
-        })
-        commit(cur.copy(items = next))
+        val cur = _session.value; if (!cur.isActive) return; val now = System.currentTimeMillis()
+        commit(cur.copy(items = sortItems(cur.items.map { if (it.code == code) { val f = !it.found; it.copy(found = f, foundZoneName = if (f && it.foundZoneName.isBlank()) it.targetArea.ifBlank { "Tích tay" } else if (!f) "" else it.foundZoneName, foundAtMs = if (f) now else 0L) } else it })))
     }
-
-    fun updateSessionZone(zId: String, zName: String) { val cur = _session.value; if (cur.isActive) commit(cur.copy(zoneId = zId, zoneName = zName)) }
-    fun updateItemMev(code: String, mev: String) { val cur = _session.value; if (cur.isActive) commit(cur.copy(items = cur.items.map { if (it.code == code) it.copy(mevCode = mev) else it })) }
-    fun updateItemNote(code: String, note: String) { val cur = _session.value; if (cur.isActive) commit(cur.copy(items = cur.items.map { if (it.code == code) it.copy(note = note) else it })) }
+    fun updateSessionZone(zId: String, zName: String) { val c = _session.value; if (c.isActive) commit(c.copy(zoneId = zId, zoneName = zName)) }
+    fun updateItemMev(code: String, mev: String) { val c = _session.value; if (c.isActive) commit(c.copy(items = c.items.map { if (it.code == code) it.copy(mevCode = mev) else it })) }
+    fun updateItemNote(code: String, note: String) { val c = _session.value; if (c.isActive) commit(c.copy(items = c.items.map { if (it.code == code) it.copy(note = note) else it })) }
+    fun updateItemArea(code: String, area: String) { val c = _session.value; if (c.isActive) commit(c.copy(items = c.items.map { if (it.code == code) it.copy(targetArea = area) else it })) }
+    fun removeItem(code: String) { val c = _session.value; if (!c.isActive) return; val n = c.items.filterNot { it.code == code }; if (n.isEmpty()) clearSession() else commit(c.copy(items = n)) }
 
     fun markTargetsMatched(matchedCodes: Set<String>, zoneName: String) {
-        checkAndRolloverIfNewDay()
-        val cur = _session.value; if (!cur.isActive || matchedCodes.isEmpty()) return
-        val now = System.currentTimeMillis()
-        val next = sortItems(cur.items.map {
-            if (it.code in matchedCodes) it.copy(found = true, foundZoneName = zoneName, foundAtMs = if (it.found && it.foundAtMs > 0L) it.foundAtMs else now) else it
-        })
-        commit(cur.copy(items = next))
+        checkAndRolloverIfNewDay(); val cur = _session.value; if (!cur.isActive || matchedCodes.isEmpty()) return; val now = System.currentTimeMillis()
+        commit(cur.copy(items = sortItems(cur.items.map { if (it.code in matchedCodes) it.copy(found = true, foundZoneName = zoneName, foundAtMs = if (it.found && it.foundAtMs > 0L) it.foundAtMs else now) else it })))
     }
-
     fun archiveCurrentSnapshot() {
-        val cur = _session.value; if (!cur.isActive) return
-        appendHistoryEntry(DailyHistoryEntry("${cur.sessionDateKey.ifBlank { todayKey() }}_${System.currentTimeMillis()}", cur.sessionDateKey.ifBlank { todayKey() }, cur.sessionDateLabel.ifBlank { todayLabel() }, cur.zoneName, System.currentTimeMillis(), cur.items))
+        val c = _session.value; if (!c.isActive) return
+        appendHistoryEntry(DailyHistoryEntry("${c.sessionDateKey.ifBlank { todayKey() }}_${System.currentTimeMillis()}", c.sessionDateKey.ifBlank { todayKey() }, c.sessionDateLabel.ifBlank { todayLabel() }, c.zoneName, System.currentTimeMillis(), c.items))
     }
-
-    fun deleteHistoryEntry(id: String) { val next = _history.value.filterNot { it.id == id }; saveHistoryToPrefs(next); _history.value = next }
-    fun removeItem(code: String) { val cur = _session.value; if (!cur.isActive) return; val next = cur.items.filterNot { it.code == code }; if (next.isEmpty()) clearSession() else commit(cur.copy(items = next)) }
+    fun deleteHistoryEntry(id: String) { val n = _history.value.filterNot { it.id == id }; saveHistoryToPrefs(n); _history.value = n }
     fun clearSession() { prefs.edit().remove("zoneId").remove("zoneName").remove("mev").remove("dateKey").remove("dateLabel").remove("items").apply(); _session.value = ActiveSearchSession() }
-
-    private fun itemsToJson(items: List<SearchTargetItem>): JSONArray = JSONArray().apply {
-        items.forEach { i -> put(JSONObject().apply { put("code", i.code); put("mev", i.mevCode); put("note", i.note); put("found", i.found); put("zone", i.foundZoneName); put("at", i.foundAtMs) }) }
-    }
-    private fun jsonToItems(arr: JSONArray): List<SearchTargetItem> = (0 until arr.length()).map { idx ->
-        val o = arr.getJSONObject(idx); SearchTargetItem(o.optString("code"), o.optString("mev"), o.optString("note"), o.optBoolean("found"), o.optString("zone"), o.optLong("at"))
-    }
-    private fun commit(s: ActiveSearchSession) {
-        prefs.edit().putString("zoneId", s.zoneId).putString("zoneName", s.zoneName).putString("mev", s.batchMev).putString("dateKey", s.sessionDateKey.ifBlank { todayKey() }).putString("dateLabel", s.sessionDateLabel.ifBlank { todayLabel() }).putString("items", itemsToJson(s.items).toString()).apply()
-        _session.value = s
-    }
-    private fun loadSessionFromPrefs(): ActiveSearchSession {
-        val zId = prefs.getString("zoneId", "").orEmpty(); val raw = prefs.getString("items", "").orEmpty()
-        if (zId.isBlank() || raw.isBlank()) return ActiveSearchSession()
-        return runCatching {
-            ActiveSearchSession(zId, prefs.getString("zoneName", "").orEmpty(), prefs.getString("mev", "").orEmpty(), prefs.getString("dateKey", "").orEmpty().ifBlank { todayKey() }, prefs.getString("dateLabel", "").orEmpty().ifBlank { todayLabel() }, sortItems(jsonToItems(JSONArray(raw))))
-        }.getOrDefault(ActiveSearchSession())
-    }
-    private fun appendHistoryEntry(entry: DailyHistoryEntry) { val next = (listOf(entry) + _history.value).take(60); saveHistoryToPrefs(next); _history.value = next }
-    private fun saveHistoryToPrefs(list: List<DailyHistoryEntry>) {
-        val arr = JSONArray(); list.forEach { e -> arr.put(JSONObject().apply { put("id", e.id); put("dateKey", e.dateKey); put("dateLabel", e.dateLabel); put("zoneName", e.zoneName); put("archivedAt", e.archivedAtMs); put("items", itemsToJson(e.items)) }) }
-        prefs.edit().putString("history_v1", arr.toString()).apply()
-    }
-    private fun loadHistoryFromPrefs(): List<DailyHistoryEntry> {
-        val raw = prefs.getString("history_v1", "").orEmpty(); if (raw.isBlank()) return emptyList()
-        return runCatching { val arr = JSONArray(raw); (0 until arr.length()).map { idx -> val o = arr.getJSONObject(idx); DailyHistoryEntry(o.optString("id"), o.optString("dateKey"), o.optString("dateLabel"), o.optString("zoneName"), o.optLong("archivedAt"), jsonToItems(o.getJSONArray("items"))) } }.getOrDefault(emptyList())
-    }
+    private fun itemsToJson(items: List<SearchTargetItem>) = JSONArray().apply { items.forEach { i -> put(JSONObject().apply { put("code", i.code); put("mev", i.mevCode); put("note", i.note); put("found", i.found); put("zone", i.foundZoneName); put("at", i.foundAtMs); put("area", i.targetArea) }) } }
+    private fun jsonToItems(arr: JSONArray) = (0 until arr.length()).map { val o = arr.getJSONObject(it); SearchTargetItem(o.optString("code"), o.optString("mev"), o.optString("note"), o.optBoolean("found"), o.optString("zone"), o.optLong("at"), o.optString("area")) }
+    private fun commit(s: ActiveSearchSession) { prefs.edit().putString("zoneId", s.zoneId).putString("zoneName", s.zoneName).putString("mev", s.batchMev).putString("dateKey", s.sessionDateKey.ifBlank { todayKey() }).putString("dateLabel", s.sessionDateLabel.ifBlank { todayLabel() }).putString("items", itemsToJson(s.items).toString()).apply(); _session.value = s }
+    private fun loadSessionFromPrefs(): ActiveSearchSession { val zId = prefs.getString("zoneId", "").orEmpty(); val raw = prefs.getString("items", "").orEmpty(); if (zId.isBlank() || raw.isBlank()) return ActiveSearchSession(); return runCatching { ActiveSearchSession(zId, prefs.getString("zoneName", "").orEmpty(), prefs.getString("mev", "").orEmpty(), prefs.getString("dateKey", "").orEmpty().ifBlank { todayKey() }, prefs.getString("dateLabel", "").orEmpty().ifBlank { todayLabel() }, sortItems(jsonToItems(JSONArray(raw)))) }.getOrDefault(ActiveSearchSession()) }
+    private fun appendHistoryEntry(e: DailyHistoryEntry) { val n = (listOf(e) + _history.value).take(60); saveHistoryToPrefs(n); _history.value = n }
+    private fun saveHistoryToPrefs(l: List<DailyHistoryEntry>) { val a = JSONArray(); l.forEach { e -> a.put(JSONObject().apply { put("id", e.id); put("dateKey", e.dateKey); put("dateLabel", e.dateLabel); put("zoneName", e.zoneName); put("archivedAt", e.archivedAtMs); put("items", itemsToJson(e.items)) }) }; prefs.edit().putString("history_v1", a.toString()).apply() }
+    private fun loadHistoryFromPrefs(): List<DailyHistoryEntry> { val r = prefs.getString("history_v1", "").orEmpty(); if (r.isBlank()) return emptyList(); return runCatching { val a = JSONArray(r); (0 until a.length()).map { val o = a.getJSONObject(it); DailyHistoryEntry(o.optString("id"), o.optString("dateKey"), o.optString("dateLabel"), o.optString("zoneName"), o.optLong("archivedAt"), jsonToItems(o.getJSONArray("items"))) } }.getOrDefault(emptyList()) }
 }
