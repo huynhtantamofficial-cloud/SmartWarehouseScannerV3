@@ -7,15 +7,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +42,8 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.*
 import javax.inject.Inject
+
+private val ROW_TIME_FMT = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
 
 @HiltViewModel
 class SearchListSetupViewModel @Inject constructor(
@@ -80,12 +87,7 @@ class SearchListSetupViewModel @Inject constructor(
     fun archiveNow() = searchListRepo.archiveCurrentSnapshot()
     fun deleteHistory(id: String) = searchListRepo.deleteHistoryEntry(id)
     fun clearAll() = searchListRepo.clearSession()
-
-    fun startScanInZone(zId: String, zName: String, go: (String) -> Unit) {
-        searchListRepo.updateSessionZone(zId, zName)
-        go(zId)
-    }
-
+    fun startScanInZone(zId: String, zName: String, go: (String) -> Unit) { searchListRepo.updateSessionZone(zId, zName); go(zId) }
     fun startScanNewZone(newName: String, go: (String) -> Unit) {
         val c = newName.trim(); if (c.isEmpty()) return
         viewModelScope.launch { warehouseRepo.createZone(c, "Tìm theo bảng Excel").onSuccess { z -> startScanInZone(z.recordId, z.name, go) } }
@@ -103,6 +105,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var batchMev by remember { mutableStateOf(session.batchMev) }
     var showInputBox by remember { mutableStateOf(!session.isActive) }
     var showHistory by remember { mutableStateOf(false) }
+    var editingCell by remember { mutableStateOf<Pair<String, String>?>(null) }
     var selZoneId by remember { mutableStateOf("") }
     var newZoneName by remember { mutableStateOf("") }
     var newMode by remember { mutableStateOf(false) }
@@ -118,15 +121,18 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Kiểm Hàng", fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("Kiểm Hàng", fontWeight = FontWeight.Bold, maxLines = 1) },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") } },
                 actions = {
-                    TextButton(onClick = { showHistory = true }) {
-                        Icon(Icons.Default.History, null, Modifier.size(16.dp)); Spacer(Modifier.width(2.dp))
-                        Text("Lịch sử (${history.size})", fontSize = 12.sp)
+                    IconButton(onClick = { showHistory = true }) {
+                        BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) {
+                            Icon(Icons.Default.History, "Lịch sử")
+                        }
                     }
                     if (session.isActive) {
-                        TextButton(onClick = { showInputBox = !showInputBox }) { Text(if (showInputBox) "Ẩn" else "+ List", fontSize = 12.sp) }
+                        IconButton(onClick = { showInputBox = !showInputBox }) {
+                            Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Thêm list")
+                        }
                         IconButton(onClick = {
                             ExcelTableImageExporter.exportAndShare(ctx, session)
                                 .onSuccess { noticeMsg = "Đã lưu ảnh full cột & mở chia sẻ!" }
@@ -178,7 +184,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     ) { pad ->
         LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
             if (showInputBox) {
-                item {
+                item(key = "input_panel") {
                     Column(Modifier.fillMaxWidth().padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = rawText, onValueChange = { rawText = it },
@@ -211,9 +217,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 }
             }
             if (session.isActive) {
-                item {
+                item(key = "table_header") {
                     Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                        Text("Ngày: ${session.sessionDateLabel} (Tự lưu lịch sử)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1B5E20))
+                        Text("Ngày: ${session.sessionDateLabel}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1B5E20))
                         TextButton(onClick = { vm.archiveNow(); noticeMsg = "Đã lưu bản ghi ngày ${session.sessionDateLabel} vào Lịch sử!" }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
                             Text("Lưu lịch sử ngay", fontSize = 12.sp)
                         }
@@ -231,32 +237,30 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).border(1.dp, Color(0xFF424242)).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("✓", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(38.dp).padding(horizontal = 12.dp))
                         Text("STT", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(34.dp))
-                        Text("Mã hàng (Nhỏ → Lớn)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Text("Mã hàng (Chưa thấy lên đầu)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.weight(1f))
                         Text("Vị trí / Giờ xong", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, modifier = Modifier.width(96.dp).padding(end = 6.dp))
                     }
                 }
-                itemsIndexed(session.items, key = { _, it -> it.code }) { idx, item ->
+                itemsIndexed(session.items, key = { _, it -> it.code }, contentType = { _, _ -> "excel_row" }) { idx, item ->
                     val rowBg = if (item.found) Color(0xFF212121) else if (idx % 2 == 0) Color.White else Color(0xFFF5F5F5)
                     val txtColor = if (item.found) Color.White else Color.Black
                     val strike = if (item.found) TextDecoration.LineThrough else TextDecoration.None
-                    val doneTime = remember(item.foundAtMs) { if (item.foundAtMs > 0L) SimpleDateFormat("HH:mm dd/MM", Locale.getDefault()).format(Date(item.foundAtMs)) else "" }
+                    val doneTime = if (item.found && item.foundAtMs > 0L) ROW_TIME_FMT.format(Date(item.foundAtMs)) else ""
                     Column(Modifier.fillMaxWidth().background(rowBg).border(0.5.dp, Color(0xFF9E9E9E))) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.width(38.dp), contentAlignment = Alignment.Center) {
-                                Checkbox(checked = item.found, onCheckedChange = { vm.toggleChecked(item.code) }, modifier = Modifier.size(32.dp))
+                                Checkbox(checked = item.found, onCheckedChange = { editingCell = null; vm.toggleChecked(item.code) }, modifier = Modifier.size(32.dp))
                             }
                             Text("${idx + 1}", color = txtColor, fontSize = 12.sp, modifier = Modifier.width(34.dp))
                             Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, textDecoration = strike, modifier = Modifier.weight(1f).padding(end = 4.dp))
                             Column(Modifier.width(96.dp).padding(end = 6.dp)) {
                                 Text(if (item.found) "ĐÃ CÓ • ${item.foundZoneName}" else "Chưa thấy", color = if (item.found) Color(0xFF69F0AE) else Color(0xFFD32F2F), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (item.found && doneTime.isNotBlank()) {
-                                    Text("✓ $doneTime", color = Color(0xFFB9F6CA), fontSize = 10.sp, maxLines = 1)
-                                }
+                                if (doneTime.isNotEmpty()) Text("✓ $doneTime", color = Color(0xFFB9F6CA), fontSize = 10.sp, maxLines = 1)
                             }
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp)) {
-                            ExcelCellInput("MEV:", item.mevCode, "Nhập MEV", txtColor, { vm.updateMev(item.code, it) }, Modifier.weight(0.45f))
-                            ExcelCellInput("Note:", item.note, "Ghi chú...", txtColor, { vm.updateNote(item.code, it) }, Modifier.weight(0.55f))
+                            FastExcelCell("MEV:", item.mevCode, "Nhập MEV", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.45f))
+                            FastExcelCell("Note:", item.note, "Ghi chú...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(0.55f))
                         }
                     }
                 }
@@ -265,29 +269,15 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     }
     if (showHistory) {
         val chosen = zones.firstOrNull { it.recordId == selZoneId }
-        DailyHistoryDialog(
-            history = history,
-            onDismiss = { showHistory = false },
-            onShareEntry = { entry -> ExcelTableImageExporter.exportHistoryAndShare(ctx, entry) },
-            onCopyUnfound = { entry ->
-                vm.copyUnfoundFromHistory(entry, chosen?.recordId.orEmpty(), chosen?.name.orEmpty())
-                showHistory = false; showInputBox = false
-                noticeMsg = "Đã chép các mã chưa xong từ ngày ${entry.dateLabel} sang hôm nay!"
-            },
-            onDelete = vm::deleteHistory
-        )
+        DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, {
+            vm.copyUnfoundFromHistory(it, chosen?.recordId.orEmpty(), chosen?.name.orEmpty()); showHistory = false; showInputBox = false
+            noticeMsg = "Đã chép các mã chưa xong từ ngày ${it.dateLabel} sang hôm nay!"
+        }, vm::deleteHistory)
     }
 }
 
 @Composable
-private fun DailyHistoryDialog(
-    history: List<DailyHistoryEntry>,
-    onDismiss: () -> Unit,
-    onShareEntry: (DailyHistoryEntry) -> Unit,
-    onCopyUnfound: (DailyHistoryEntry) -> Unit,
-    onDelete: (String) -> Unit
-) {
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+private fun DailyHistoryDialog(history: List<DailyHistoryEntry>, onDismiss: () -> Unit, onShareEntry: (DailyHistoryEntry) -> Unit, onCopyUnfound: (DailyHistoryEntry) -> Unit, onDelete: (String) -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
@@ -297,9 +287,7 @@ private fun DailyHistoryDialog(
                     Spacer(Modifier.width(48.dp))
                 }
                 if (history.isEmpty()) {
-                    Box(Modifier.fillMaxSize(), Alignment.Center) {
-                        Text("Chưa có lịch sử ngày cũ.\nQua ngày mới hệ thống sẽ tự động lưu tại đây!", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                    Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có lịch sử ngày cũ.\nQua ngày mới hệ thống sẽ tự động lưu tại đây!", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 } else {
                     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
                         items(history, key = { it.id }) { entry ->
@@ -311,15 +299,12 @@ private fun DailyHistoryDialog(
                                     }
                                     Text("Khu vực: ${entry.zoneName}", style = MaterialTheme.typography.bodySmall)
                                     entry.items.forEachIndexed { i, it ->
-                                        val tStr = if (it.found && it.foundAtMs > 0L) " • ${timeFmt.format(Date(it.foundAtMs))}" else ""
-                                        val st = if (it.found) "✓ Đã có (${it.foundZoneName}$tStr)" else "✗ Chưa thấy"
-                                        Text("${i + 1}. ${it.code} — $st${if (it.mevCode.isNotBlank()) " [MEV: ${it.mevCode}]" else ""}", fontSize = 12.sp, color = if (it.found) Color(0xFF2E7D32) else Color(0xFFC62828))
+                                        val tStr = if (it.found && it.foundAtMs > 0L) " • ${ROW_TIME_FMT.format(Date(it.foundAtMs))}" else ""
+                                        Text("${i + 1}. ${it.code} — ${if (it.found) "✓ Đã có (${it.foundZoneName}$tStr)" else "✗ Chưa thấy"}", fontSize = 12.sp, color = if (it.found) Color(0xFF2E7D32) else Color(0xFFC62828))
                                     }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         OutlinedButton(onClick = { onShareEntry(entry) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Gửi ảnh ngày này", fontSize = 12.sp) }
-                                        if (entry.foundCount < entry.totalCount) {
-                                            Button(onClick = { onCopyUnfound(entry) }, modifier = Modifier.weight(1f)) { Text("Làm tiếp mã thiếu", fontSize = 12.sp) }
-                                        }
+                                        if (entry.foundCount < entry.totalCount) Button(onClick = { onCopyUnfound(entry) }, modifier = Modifier.weight(1f)) { Text("Làm tiếp mã thiếu", fontSize = 12.sp) }
                                     }
                                 }
                             }
@@ -332,14 +317,22 @@ private fun DailyHistoryDialog(
 }
 
 @Composable
-private fun ExcelCellInput(prefix: String, value: String, placeholder: String, textColor: Color, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier.border(0.5.dp, Color(0xFFBDBDBD)).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+private fun FastExcelCell(prefix: String, value: String, placeholder: String, textColor: Color, isEditing: Boolean, onStartEdit: () -> Unit, onDoneEdit: () -> Unit, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.border(0.5.dp, Color(0xFFBDBDBD)).clickable { onStartEdit() }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
         Text("$prefix ", color = textColor.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-        BasicTextField(
-            value = value, onValueChange = onChange, singleLine = true,
-            textStyle = LocalTextStyle.current.copy(color = textColor, fontSize = 12.sp),
-            modifier = Modifier.weight(1f),
-            decorationBox = { inner -> if (value.isEmpty()) Text(placeholder, color = textColor.copy(alpha = 0.4f), fontSize = 11.sp, maxLines = 1); inner() }
-        )
+        if (isEditing) {
+            val req = remember { FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { req.requestFocus() } }
+            BasicTextField(
+                value = value, onValueChange = onChange, singleLine = true,
+                textStyle = LocalTextStyle.current.copy(color = textColor, fontSize = 12.sp),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onDoneEdit() }),
+                modifier = Modifier.weight(1f).focusRequester(req)
+            )
+            Icon(Icons.Default.Check, "Xong", tint = Color(0xFF00C853), modifier = Modifier.size(16.dp).clickable { onDoneEdit() })
+        } else {
+            Text(value.ifEmpty { placeholder }, color = if (value.isEmpty()) textColor.copy(alpha = 0.4f) else textColor, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
     }
 }
