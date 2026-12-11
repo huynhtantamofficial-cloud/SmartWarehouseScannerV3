@@ -48,7 +48,7 @@ fun BatchPhotoSplitDialog(
                 val b = ctx.contentResolver.openInputStream(u)?.use { it.readBytes() } ?: return@runCatching null
                 val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(b, 0, b.size, bd)
-                var s = 1; while (bd.outWidth / s > 2000) s *= 2
+                var s = 1; while (bd.outWidth / s > 3600) s *= 2
                 BitmapFactory.decodeByteArray(b, 0, b.size, BitmapFactory.Options().apply { inSampleSize = s })
             }.getOrNull()
         }
