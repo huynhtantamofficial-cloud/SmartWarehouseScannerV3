@@ -42,7 +42,6 @@ import java.util.*
 import javax.inject.Inject
 
 private val ROW_TIME_FMT = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
-private val SMT_AREAS = listOf("Kho tạm", "Pallet QC", "Pallet dưới A Trung", "Dưới ép nhựa")
 private val SOURCE_TAGS = listOf("Shopee", "Thúy Duy", "Nhóm phụ", "MES/RB")
 
 @HiltViewModel
@@ -123,7 +122,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var showExportDialog by remember { mutableStateOf(false) }
     var editingCell by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
-    var areaDialogCode by remember { mutableStateOf<String?>(null) }
     var photoDialogCode by remember { mutableStateOf<String?>(null) }
     var pendingCameraCode by remember { mutableStateOf<String?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -274,7 +272,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     noticeMsg?.let { Text(it, color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp)) }
                     OutlinedTextField(value = excelQuery, onValueChange = { excelQuery = it }, singleLine = true, placeholder = { Text("Tìm kiểu Excel: gõ vài số đầu/giữa/đuôi...", fontSize = 12.5.sp) }, leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) }, trailingIcon = { if (excelQuery.isNotEmpty()) IconButton(onClick = { excelQuery = "" }) { Icon(Icons.Default.Clear, "Xóa tìm") } }, modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp))
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Tất cả", "Kho tạm", "Pallet QC", "A Trung", "Ép nhựa").forEach { tag -> FilterChip(selected = areaFilter == tag, onClick = { areaFilter = tag }, label = { Text(tag, fontSize = 11.5.sp) }) }
                     }
                     OutlinedButton(onClick = { showExportDialog = true }, modifier = Modifier.fillMaxWidth().height(38.dp)) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Xuất Ảnh (3 chế độ) / Văn bản gọn", fontSize = 12.5.sp) }
                     Spacer(Modifier.height(6.dp))
@@ -301,9 +298,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                             }
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(0.52f).border(0.5.dp, Color(0xFFBDBDBD)).clickable { areaDialogCode = item.code }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Khu: ", color = txtColor.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(item.targetArea.ifEmpty { "Chọn khu tìm" }, color = if (item.targetArea.isEmpty()) txtColor.copy(alpha = 0.45f) else if (item.found) Color(0xFF80D8FF) else Color(0xFF1565C0), fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
                             FastExcelCell("MEV/Cont:", item.mevCode, "MEV/Cont", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.48f))
                         }
@@ -381,8 +376,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             confirmButton = { TextButton(onClick = { photoDialogCode = null }) { Text("Xong") } }
         )
     }
-    areaDialogCode?.let { code ->
-        AlertDialog(onDismissRequest = { areaDialogCode = null }, title = { Text("Chọn khu vực tìm mã $code", fontSize = 16.sp) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { SMT_AREAS.forEach { area -> OutlinedButton(onClick = { vm.updateArea(code, area); areaDialogCode = null }, modifier = Modifier.fillMaxWidth()) { Text(area) } } } }, confirmButton = { TextButton(onClick = { areaDialogCode = null }) { Text("Đóng") } })
     }
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\" khỏi bảng kiểm hàng này?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null; noticeMsg = "Đã xóa mã $target!" }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
