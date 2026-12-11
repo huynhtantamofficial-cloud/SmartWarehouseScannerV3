@@ -34,33 +34,32 @@ object ExcelTableImageExporter {
         return u
     }
     private fun renderBmp(dLbl: String, items: List<SearchTargetItem>, mode: ExportImageMode): Bitmap {
-        val cols = intArrayOf(0, 70, 142, 412, 632, 872, 1152, 1520)
-        val hdr = arrayOf("✓", "STT", "Mã vật tư", "MEV / Cont", "Khu vực tìm", "Trạng thái / Giờ", "Ghi chú / Vị trí / SL")
-        val h = 166 + maxOf(items.size, 1) * 54 + 16; val bmp = Bitmap.createBitmap(1520, h, Bitmap.Config.ARGB_8888); val c = Canvas(bmp); c.drawColor(Color.WHITE)
+        val w = 1120
+        val cols = intArrayOf(0, 70, 140, 440, 760, w)
+        val hdr = arrayOf("✓", "STT", "Mã vật tư", "Trạng thái / Giờ", "Ghi chú")
+        val h = 166 + maxOf(items.size, 1) * 54 + 16; val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); val c = Canvas(bmp); c.drawColor(Color.WHITE)
         val p = Paint(Paint.ANTI_ALIAS_FLAG); val lp = Paint().apply { color = Color.parseColor("#BDBDBD"); strokeWidth = 2f }
-        p.color = Color.parseColor("#1B5E20"); c.drawRect(0f, 0f, 1520f, 112f, p)
-        p.color = Color.WHITE; p.textSize = 30f; p.typeface = Typeface.DEFAULT_BOLD; c.drawText(mode.titleLabel, 24f, 46f, p)
+        p.color = Color.parseColor("#1B5E20"); c.drawRect(0f, 0f, w.toFloat(), 112f, p)
+        p.color = Color.WHITE; p.textSize = 28f; p.typeface = Typeface.DEFAULT_BOLD; c.drawText(mode.titleLabel, 24f, 46f, p)
         val ts = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
-        p.color = Color.parseColor("#C8E6C9"); p.textSize = 21f; p.typeface = Typeface.DEFAULT; c.drawText("Ngày: ${dLbl.ifBlank { ts.substring(0, 10) }}  •  Số dòng: ${items.size}  •  Xuất: $ts", 24f, 86f, p)
-        p.color = Color.parseColor("#2E7D32"); c.drawRect(0f, 112f, 1520f, 166f, p)
+        p.color = Color.parseColor("#C8E6C9"); p.textSize = 20f; p.typeface = Typeface.DEFAULT; c.drawText("Ngày: ${dLbl.ifBlank { ts.substring(0, 10) }}  •  Số dòng: ${items.size}  •  Xuất: $ts", 24f, 86f, p)
+        p.color = Color.parseColor("#2E7D32"); c.drawRect(0f, 112f, w.toFloat(), 166f, p)
         p.color = Color.WHITE; p.textSize = 20f; p.typeface = Typeface.DEFAULT_BOLD
         for (i in hdr.indices) { c.drawText(hdr[i], cols[i] + 10f, 147f, p); c.drawLine(cols[i].toFloat(), 112f, cols[i].toFloat(), h - 16f, lp) }
-        c.drawLine(1520f, 112f, 1520f, h - 16f, lp)
+        c.drawLine(w.toFloat(), 112f, w.toFloat(), h - 16f, lp)
         if (items.isEmpty()) { p.color = Color.parseColor("#555555"); p.textSize = 22f; c.drawText("Không có mã nào thuộc nhóm này.", 24f, 202f, p); return bmp }
         val tf = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
         items.forEachIndexed { idx, it ->
             val y0 = (166 + idx * 54).toFloat(); val y1 = y0 + 54f
-            p.color = if (it.found) Color.parseColor("#212121") else if (idx % 2 == 0) Color.WHITE else Color.parseColor("#F5F5F5"); c.drawRect(0f, y0, 1520f, y1, p); c.drawLine(0f, y1, 1520f, y1, lp)
+            p.color = if (it.found) Color.parseColor("#212121") else if (idx % 2 == 0) Color.WHITE else Color.parseColor("#F5F5F5"); c.drawRect(0f, y0, w.toFloat(), y1, p); c.drawLine(0f, y1, w.toFloat(), y1, lp)
             val fg = if (it.found) Color.WHITE else Color.parseColor("#111111")
             p.color = if (it.found) Color.parseColor("#00E676") else fg; p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 24f; c.drawText(if (it.found) "☑" else "☐", 20f, y0 + 36f, p)
             p.color = fg; p.typeface = Typeface.DEFAULT; p.textSize = 20f; c.drawText("${idx + 1}", cols[1] + 12f, y0 + 35f, p)
-            p.typeface = Typeface.DEFAULT_BOLD; p.isStrikeThruText = it.found; c.drawText(fit(it.code, p, 248f), cols[2] + 10f, y0 + 35f, p); p.isStrikeThruText = false
-            p.typeface = Typeface.DEFAULT; c.drawText(fit(it.mevCode.ifBlank { "-" }, p, 198f), cols[3] + 10f, y0 + 35f, p)
-            p.color = if (it.found) Color.parseColor("#80D8FF") else Color.parseColor("#1565C0"); p.typeface = Typeface.DEFAULT_BOLD; c.drawText(fit(it.targetArea.ifBlank { "-" }, p, 218f), cols[4] + 10f, y0 + 35f, p)
+            p.typeface = Typeface.DEFAULT_BOLD; p.isStrikeThruText = it.found; c.drawText(fit(it.code, p, 280f), cols[2] + 10f, y0 + 35f, p); p.isStrikeThruText = false
             p.color = if (it.found) Color.parseColor("#69F0AE") else Color.parseColor("#D32F2F")
             val dt = if (it.found && it.foundAtMs > 0L) " • ${tf.format(Date(it.foundAtMs))}" else ""
-            c.drawText(fit(if (it.found) "ĐÃ CÓ (${it.foundZoneName})$dt" else "Chưa thấy", p, 258f), cols[5] + 10f, y0 + 35f, p)
-            p.color = if (it.found) Color.parseColor("#FFCC80") else fg; p.typeface = Typeface.DEFAULT; c.drawText(fit(it.note.ifBlank { "-" }, p, 344f), cols[6] + 10f, y0 + 35f, p)
+            c.drawText(fit(if (it.found) "ĐÃ CÓ$dt" else "Chưa thấy", p, 300f), cols[3] + 10f, y0 + 35f, p)
+            p.color = if (it.found) Color.parseColor("#FFCC80") else fg; p.typeface = Typeface.DEFAULT; c.drawText(fit(it.note.ifBlank { "-" }, p, 340f), cols[4] + 10f, y0 + 35f, p)
         }
         return bmp
     }
