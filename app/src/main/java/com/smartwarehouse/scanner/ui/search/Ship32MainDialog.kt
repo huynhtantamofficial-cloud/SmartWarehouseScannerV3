@@ -137,14 +137,16 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
     }
 }
 
+
 @Composable
 private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
-    var camMode by remember { mutableStateOf<String?>(null) } // "TEM" | "PALLET"
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Xanh (Hàng & Tem), 1 = Đỏ (Ảnh Pallet)
+    var camMode by remember { mutableStateOf<String?>(null) }
     var editingItem by remember { mutableStateOf<Ship32Item?>(null) }
     var isNewManual by remember { mutableStateOf(false) }
-    var viewerState by remember { mutableStateOf<Pair<Boolean, Int>?>(null) } // isPalletBatch to startIndex
+    var viewerState by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     var photoVer by remember { mutableIntStateOf(0) }
     var msg by remember { mutableStateOf<String?>(null) }
 
@@ -161,15 +163,16 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
 
     val itemPhotos = pallet.allItemPhotoPaths()
     val palletPhotos = pallet.validPalletPhotos()
-    val allPhotos = itemPhotos + palletPhotos
+    val greenColor = Color(0xFF2E7D32)
+    val redColor = Color(0xFFC62828)
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Pallet #${pallet.palletNumber} •${pallet.dateLabel}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text("${pallet.status.label} •${pallet.timeLabel()}", color = Color(0xFFC8E6C9), fontSize = 11.5.sp)
+                        Text("Pallet #${pallet.palletNumber} • ${pallet.dateLabel}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("${pallet.status.label} • ${pallet.timeLabel()}", color = Color(0xFFC8E6C9), fontSize = 11.5.sp)
                     }
                     TextButton(onClick = {
                         val next = if (pallet.status == PalletStatus.SENT) PalletStatus.DRAFT else PalletStatus.SENT
@@ -177,87 +180,113 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                     }) { Text(if (pallet.status == PalletStatus.SENT) "Mở lại" else "Chốt tay", color = Color.Yellow, fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
-                LazyColumn(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 24.dp)) {
-                    item {
-                        msg?.let { Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(bottom = 4.dp)) }
-                        Button(
-                            onClick = { Ship32ShareHelper.sharePhotos(ctx, allPhotos).onSuccess { msg = "Đang gửi $it ảnh" }.onFailure { msg = it.message } },
-                            enabled = allPhotos.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(40.dp)
-                        ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi tất cả 2 đợt (${allPhotos.size} ảnh)", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                            Text("ĐỢT 1 • ẢNH THÙNG / TEM (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFF2E7D32))
-                            if (itemPhotos.isNotEmpty()) {
-                                TextButton(onClick = { Ship32ShareHelper.sharePhotos(ctx, itemPhotos).onFailure { msg = it.message } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) {
-                                    Text("Gửi đợt 1", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = { activeTab = 0 },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeTab == 0) greenColor else Color.Transparent,
+                            contentColor = if (activeTab == 0) Color.White else greenColor
+                        ),
+                        border = BorderStroke(1.5.dp, greenColor),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.Collections, null, Modifier.size(17.dp)); Spacer(Modifier.width(5.dp))
+                        Text("Hàng & Tem (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
+                    }
+                    Button(
+                        onClick = { activeTab = 1 },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (activeTab == 1) redColor else Color.Transparent,
+                            contentColor = if (activeTab == 1) Color.White else redColor
+                        ),
+                        border = BorderStroke(1.5.dp, redColor),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(vertical = 10.dp, horizontal = 6.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.LocalShipping, null, Modifier.size(17.dp)); Spacer(Modifier.width(5.dp))
+                        Text("Ảnh Pallet (${palletPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, maxLines = 1)
+                    }
+                }
+                msg?.let { Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) }
+
+                if (activeTab == 0) {
+                    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(onClick = { camMode = "TEM" }, modifier = Modifier.weight(1.3f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+                            Button(onClick = { camMode = "TEM" }, colors = ButtonDefaults.buttonColors(containerColor = greenColor, contentColor = Color.White), modifier = Modifier.weight(1.3f), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)) {
                                 Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp tem", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
-                            OutlinedButton(onClick = { pickTemGallery.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text("+ Thư viện", fontSize = 11.5.sp) }
-                            OutlinedButton(onClick = { isNewManual = true; editingItem = Ship32Item() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)) { Text("+ Mã tay", fontSize = 11.5.sp) }
+                            OutlinedButton(onClick = { pickTemGallery.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)) { Text("+ Thư viện", fontSize = 11.5.sp) }
+                            OutlinedButton(onClick = { isNewManual = true; editingItem = Ship32Item() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)) { Text("+ Mã tay", fontSize = 11.5.sp) }
                         }
-                    }
-                    if (pallet.items.isEmpty()) {
-                        item { Text("Chưa có ảnh tem / thùng nào. Bấm \"Chụp tem\" để bắt đầu đợt 1.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-                    }
-                    itemsIndexed(pallet.items, key = { _, it -> it.id }) { idx, it ->
-                        val pIdx = it.photoPath?.let { p -> itemPhotos.indexOf(p) } ?: -1
-                        val thumb = remember(it.photoPath, photoVer) { if (pIdx >= 0) loadScaledBmp(it.photoPath, 240) else null }
-                        Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
-                            Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.size(62.dp).clip(RoundedCornerShape(6.dp)).background(Color.DarkGray).clickable(enabled = pIdx >= 0) { viewerState = false to pIdx }, contentAlignment = Alignment.Center) {
-                                    if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                    else Icon(Icons.Default.ImageNotSupported, null, tint = Color.LightGray, modifier = Modifier.size(22.dp))
-                                }
-                                Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface)
-                                    val sub = buildList { add(it.packType.label); if (it.boxNo.isNotBlank()) add("Thùng: ${it.boxNo}"); if (it.qty.isNotBlank()) add("SL: ${it.qty}") }.joinToString(" • ")
-                                    Text(sub, fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
-                                    if (it.note.isNotBlank()) Text(it.note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                IconButton(onClick = { isNewManual = false; editingItem = it }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Edit, "Sửa", modifier = Modifier.size(18.dp)) }
-                                IconButton(onClick = {
-                                    it.photoPath?.let { p -> File(p).delete() }
-                                    onUpdate(pallet.copy(items = pallet.items.filterNot { x -> x.id == it.id }))
-                                }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.DeleteOutline, "Xóa", tint = Color(0xFFEF5350), modifier = Modifier.size(18.dp)) }
-                            }
-                        }
-                    }
-                    item {
-                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
-                        Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color(0x1AE65100)), border = BorderStroke(1.dp, Color(0xFFE65100))) {
-                            Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                    Text("ĐỢT 2 • ẢNH CHỐT NGUYÊN PALLET (${palletPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color(0xFFE65100))
-                                    if (palletPhotos.isNotEmpty()) {
-                                        TextButton(onClick = { Ship32ShareHelper.sharePhotos(ctx, palletPhotos).onFailure { msg = it.message } }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(28.dp)) {
-                                            Text("Gửi đợt 2", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100))
+                        Button(
+                            onClick = { Ship32ShareHelper.sharePhotos(ctx, itemPhotos).onSuccess { msg = "Đang gửi $it ảnh hàng & tem" }.onFailure { msg = it.message } },
+                            enabled = itemPhotos.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                        ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi ảnh Hàng & Tem (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
+                        if (pallet.items.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ảnh hàng hóa / tem nào.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                                itemsIndexed(pallet.items, key = { _, it -> it.id }) { idx, it ->
+                                    val pIdx = it.photoPath?.let { p -> itemPhotos.indexOf(p) } ?: -1
+                                    val thumb = remember(it.photoPath, photoVer) { if (pIdx >= 0) loadScaledBmp(it.photoPath, 240) else null }
+                                    Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
+                                        Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Box(Modifier.size(62.dp).clip(RoundedCornerShape(6.dp)).background(Color.DarkGray).clickable(enabled = pIdx >= 0) { viewerState = false to pIdx }, contentAlignment = Alignment.Center) {
+                                                if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                                else Icon(Icons.Default.ImageNotSupported, null, tint = Color.LightGray, modifier = Modifier.size(22.dp))
+                                            }
+                                            Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface)
+                                                val sub = buildList { add(it.packType.label); if (it.boxNo.isNotBlank()) add("Thùng: ${it.boxNo}"); if (it.qty.isNotBlank()) add("SL: ${it.qty}") }.joinToString(" • ")
+                                                Text(sub, fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
+                                                if (it.note.isNotBlank()) Text(it.note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                            IconButton(onClick = { isNewManual = false; editingItem = it }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Edit, "Sửa", modifier = Modifier.size(18.dp)) }
+                                            IconButton(onClick = {
+                                                it.photoPath?.let { p -> File(p).delete() }
+                                                onUpdate(pallet.copy(items = pallet.items.filterNot { x -> x.id == it.id }))
+                                            }, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.DeleteOutline, "Xóa", tint = Color(0xFFEF5350), modifier = Modifier.size(18.dp)) }
                                         }
                                     }
                                 }
-                                Text("Xếp đủ thùng đã chụp ở Đợt 1 lên pallet rồi chụp toàn cảnh để chốt gửi.", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Button(
-                                    onClick = { camMode = "PALLET" },
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100), contentColor = Color.White),
-                                    modifier = Modifier.fillMaxWidth().height(42.dp)
-                                ) {
-                                    Icon(Icons.Default.LocalShipping, null, Modifier.size(17.dp)); Spacer(Modifier.width(6.dp))
-                                    Text(if (pallet.status == PalletStatus.SENT) "✓ Đã chốt • Chụp thêm ảnh pallet" else "Chụp ảnh nguyên Pallet & Chốt gửi", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                                }
-                                if (palletPhotos.isNotEmpty()) {
-                                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        palletPhotos.forEachIndexed { idx, path ->
-                                            val thumb = remember(path, photoVer) { loadScaledBmp(path, 320) }
-                                            Box(Modifier.size(92.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black).clickable { viewerState = true to idx }, contentAlignment = Alignment.Center) {
+                            }
+                        }
+                    }
+                } else {
+                    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { camMode = "PALLET" },
+                            colors = ButtonDefaults.buttonColors(containerColor = redColor, contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(46.dp)
+                        ) {
+                            Icon(Icons.Default.CameraAlt, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                            Text(if (pallet.status == PalletStatus.SENT) "✓ Đã chốt • Chụp thêm ảnh Pallet" else "Chụp ảnh Pallet & Chốt gửi", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        }
+                        Button(
+                            onClick = { Ship32ShareHelper.sharePhotos(ctx, palletPhotos).onSuccess { msg = "Đang gửi $it ảnh pallet" }.onFailure { msg = it.message } },
+                            enabled = palletPhotos.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
+                            modifier = Modifier.fillMaxWidth().height(40.dp)
+                        ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi ảnh Pallet (${palletPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
+                        if (palletPhotos.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ảnh nguyên Pallet.\nBấm nút đỏ ở trên để chụp và chốt gửi.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                                itemsIndexed(palletPhotos.chunked(2)) { rowIdx, rowPaths ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rowPaths.forEachIndexed { colIdx, path ->
+                                            val idx = rowIdx * 2 + colIdx
+                                            val thumb = remember(path, photoVer) { loadScaledBmp(path, 540) }
+                                            Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable { viewerState = true to idx }, contentAlignment = Alignment.Center) {
                                                 if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                             }
                                         }
+                                        if (rowPaths.size == 1) Spacer(Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -271,14 +300,14 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
     camMode?.let { mode ->
         val isPallet = mode == "PALLET"
         Ship32CameraDialog(
-            title = if (isPallet) "Đợt 2 • Chụp chốt Pallet #${pallet.palletNumber}" else "Đợt 1 • Chụp tem Pallet #${pallet.palletNumber}",
+            title = if (isPallet) "Chụp ảnh Pallet #${pallet.palletNumber}" else "Chụp tem • Pallet #${pallet.palletNumber}",
             singleShot = isPallet,
             onPhotoCaptured = { path ->
                 val latest = Ship32Store.loadAll(ctx).firstOrNull { it.id == pallet.id } ?: pallet
                 val updated = if (isPallet) latest.copy(palletPhotoPaths = latest.palletPhotoPaths + path, status = PalletStatus.SENT, sentAtMs = System.currentTimeMillis())
                 else latest.copy(items = latest.items + Ship32Item(photoPath = path))
                 onUpdate(updated)
-                msg = if (isPallet) "Đã chốt gửi Pallet #${pallet.palletNumber}!" else "Đã thêm ảnh tem vào Đợt 1"
+                msg = if (isPallet) "Đã chốt gửi Pallet #${pallet.palletNumber}!" else "Đã thêm ảnh tem"
             },
             onDismiss = { camMode = null }
         )
@@ -291,7 +320,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
     }
     viewerState?.let { (isPalletBatch, startIdx) ->
         val paths = if (isPalletBatch) palletPhotos else itemPhotos
-        val label = if (isPalletBatch) "Đợt 2 • Chốt" else "Đợt 1 • Tem"
+        val label = if (isPalletBatch) "Ảnh Pallet" else "Hàng & Tem"
         Ship32PhotoViewerDialog(
             batchTitle = label, paths = paths, initialIndex = startIdx, version = photoVer,
             onRotate = { p -> if (Ship32Store.rotateSavedPhoto90(p)) photoVer++ },
