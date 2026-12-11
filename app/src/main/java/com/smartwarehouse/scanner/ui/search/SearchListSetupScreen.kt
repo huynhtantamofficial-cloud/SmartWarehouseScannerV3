@@ -70,6 +70,9 @@ class SearchListSetupViewModel @Inject constructor(
     }
     fun toggleChecked(code: String) = searchListRepo.toggleItemChecked(code)
     fun updateMev(code: String, mev: String) = searchListRepo.updateItemMev(code, mev)
+    fun updateCont(code: String, cont: String) = searchListRepo.updateItemCont(code, cont)
+    fun updateW33d(code: String, w33d: String) = searchListRepo.updateItemW33d(code, w33d)
+    fun updateSupplier(code: String, sup: String) = searchListRepo.updateItemSupplier(code, sup)
     fun updateNote(code: String, note: String) = searchListRepo.updateItemNote(code, note)
     fun updateArea(code: String, area: String) = searchListRepo.updateItemArea(code, area)
     fun updateSourceTag(code: String, tag: String) = searchListRepo.updateItemSourceTag(code, tag)
@@ -263,19 +266,21 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                                 if (doneTime.isNotEmpty()) Text("✓ $doneTime", color = Color(0xFFB9F6CA), fontSize = 10.sp, maxLines = 1)
                             }
                         }
-                        Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Row(Modifier.weight(0.52f).border(0.5.dp, Color(0xFFBDBDBD)).clickable { areaDialogCode = item.code }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Khu: ", color = txtColor.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                Text(item.targetArea.ifEmpty { "Chọn khu tìm" }, color = if (item.targetArea.isEmpty()) txtColor.copy(alpha = 0.45f) else if (item.found) Color(0xFF80D8FF) else Color(0xFF1565C0), fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                            }
-                            FastExcelCell("MEV/Cont:", item.mevCode, "MEV/Cont", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.48f))
+                        Row(Modifier.fillMaxWidth().padding(start = 38.dp, top = 2.dp), verticalAlignment = Alignment.Top) {
+                            FastExcelCell("MEV:", item.mevCode, "-", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.5f))
+                            FastExcelCell("Cont:", item.contCode, "-", txtColor, editingCell == (item.code to "CONT"), { editingCell = item.code to "CONT" }, { editingCell = null }, { vm.updateCont(item.code, it) }, Modifier.weight(0.5f))
                         }
-                        Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FastExcelCell("Nguồn:", item.sourceTag, "Thúy Duy/Nhóm/MES", txtColor, editingCell == (item.code to "TAG"), { editingCell = item.code to "TAG" }, { editingCell = null }, { vm.updateSourceTag(item.code, it) }, Modifier.weight(0.52f))
-                            Row(Modifier.weight(0.48f).border(0.5.dp, Color(0xFFBDBDBD)).clickable { photoDialogCode = item.code }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().padding(start = 38.dp, top = 2.dp), verticalAlignment = Alignment.Top) {
+                            FastExcelCell("W33D:", item.w33dCode, "-", txtColor, editingCell == (item.code to "W33D"), { editingCell = item.code to "W33D" }, { editingCell = null }, { vm.updateW33d(item.code, it) }, Modifier.weight(0.62f))
+                            Row(Modifier.weight(0.38f).border(0.5.dp, Color(0xFFBDBDBD)).clickable { photoDialogCode = item.code }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Icon(Icons.Default.PhotoCamera, null, tint = if (item.photoUris.isNotEmpty()) Color(0xFF00E676) else txtColor.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Ảnh (${item.photoUris.size}/3)", color = txtColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 38.dp, top = 2.dp), verticalAlignment = Alignment.Top) {
+                            FastExcelCell("NCC:", item.supplier, "-", txtColor, editingCell == (item.code to "SUP"), { editingCell = item.code to "SUP" }, { editingCell = null }, { vm.updateSupplier(item.code, it) }, Modifier.weight(1f))
+                        }
                             }
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
