@@ -65,13 +65,13 @@ fun BatchPhotoSplitDialog(
                         IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                     }
                 }
-                BoxWithConstraints(Modifier.fillMaxWidth().weight(0.48f).background(Color.Black).clipToBounds().pointerInput(zoom) {
+                Box(Modifier.fillMaxWidth().weight(0.48f).background(Color.Black).clipToBounds().pointerInput(Unit) {
                     detectTransformGestures { _, panChange, zoomChange, _ ->
                         val nextZ = (zoom * zoomChange).coerceIn(1f, 4.5f)
-                        val maxX = ((nextZ - 1f) * constraints.maxWidth * 0.6f)
-                        val maxY = ((nextZ - 1f) * constraints.maxHeight * 0.6f)
+                        val maxX = ((nextZ - 1f) * size.width * 0.6f)
+                        val maxY = ((nextZ - 1f) * size.height * 0.6f)
                         zoom = nextZ
-                        pan = if (nextZ <= 1f) Offset.Zero else Offset((pan.x + panChange.x * nextZ).coerceIn(-maxX, maxX), (pan.y + panChange.y * nextZ).coerceIn(-maxY, maxY))
+                        pan = if (nextZ <= 1f) Offset.Zero else Offset((pan.x + panChange.x ).coerceIn(-maxX, maxX), (pan.y + panChange.y ).coerceIn(-maxY, maxY))
                     }
                 }, contentAlignment = Alignment.Center) {
                     if (bmp != null) Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y))

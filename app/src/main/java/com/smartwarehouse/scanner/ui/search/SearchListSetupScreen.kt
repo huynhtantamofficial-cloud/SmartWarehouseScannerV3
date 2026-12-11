@@ -298,9 +298,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                             }
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Khu: ", color = txtColor.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                            }
-                            FastExcelCell("MEV/Cont:", item.mevCode, "MEV/Cont", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.48f))
+                            FastExcelCell("MEV/Cont:", item.mevCode, "MEV/Cont", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(1f))
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
                             FastExcelCell("Nguồn:", item.sourceTag, "Shopee/Thúy Duy/MES", txtColor, editingCell == (item.code to "TAG"), { editingCell = item.code to "TAG" }, { editingCell = null }, { vm.updateSourceTag(item.code, it) }, Modifier.weight(0.52f))
@@ -375,7 +373,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             },
             confirmButton = { TextButton(onClick = { photoDialogCode = null }) { Text("Xong") } }
         )
-    }
     }
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\" khỏi bảng kiểm hàng này?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null; noticeMsg = "Đã xóa mã $target!" }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
