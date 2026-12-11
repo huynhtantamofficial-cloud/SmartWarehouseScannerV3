@@ -281,8 +281,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp, top = 2.dp), verticalAlignment = Alignment.Top) {
                             FastExcelCell("NCC:", item.supplier, "-", txtColor, editingCell == (item.code to "SUP"), { editingCell = item.code to "SUP" }, { editingCell = null }, { vm.updateSupplier(item.code, it) }, Modifier.weight(1f))
                         }
-                            }
-                        }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
                             FastExcelCell("Chi tiết:", item.note, "Vị trí, SL, QC, loại liệu...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(1f))
                             Box(Modifier.width(34.dp).height(28.dp).border(0.5.dp, Color(0xFFBDBDBD)).clickable { deletingCode = item.code }, contentAlignment = Alignment.Center) { Icon(Icons.Default.DeleteOutline, "Xóa mã", tint = Color(0xFFEF5350), modifier = Modifier.size(16.dp)) }
