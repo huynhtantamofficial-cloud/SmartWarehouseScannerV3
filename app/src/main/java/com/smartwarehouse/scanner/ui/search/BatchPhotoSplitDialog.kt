@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -18,10 +20,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
 import com.smartwarehouse.scanner.search.*
 import kotlin.math.min
+
+private val STEP_CHIPS = listOf("1.Mã*", "2.Vị trí", "3.Cont", "4.MEV", "5.NCC", "6.Ghi chú")
+private val STEP_LABELS = listOf("Mã hàng *", "Vị trí", "Mã Cont", "Mã MEV", "Nhà cung ứng", "Ghi chú")
 
 @Composable
 fun BatchPhotoSplitDialog(
@@ -38,10 +45,11 @@ fun BatchPhotoSplitDialog(
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var ocrBoxes by remember { mutableStateOf<List<OcrBox>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
-    var code by remember { mutableStateOf("") }
-    var note by remember { mutableStateOf("") }
+    val values = remember { mutableStateListOf("", "", "", "", "", "") }
+    var activeStep by remember { mutableIntStateOf(0) }
     var addedCount by remember { mutableIntStateOf(0) }
     val curUri = photoUris.getOrNull(idx)
+
     val rawBmp = remember(curUri) {
         curUri?.let { u ->
             runCatching {
@@ -54,7 +62,21 @@ fun BatchPhotoSplitDialog(
         }
     }
     val imgBmp = remember(rawBmp) { rawBmp?.asImageBitmap() }
+
     fun resetView() { zoom = 1f; pan = Offset.Zero }
+    fun clearFields() { for (i in 0..5) values[i] = ""; activeStep = 0 }
+    fun buildNote(): String = buildList {
+        if (values[1].isNotBlank()) add("VT: ${values[1].trim()}")
+        if (values[2].isNotBlank()) add("Cont: ${values[2].trim()}")
+        if (values[3].isNotBlank()) add("MEV: ${values[3].trim()}")
+        if (values[4].isNotBlank()) add("NCC: ${values[4].trim()}")
+        if (values[5].isNotBlank()) add(values[5].trim())
+    }.joinToString(" | ")
+    fun commit() {
+        val c = values[0].trim()
+        if (c.isNotEmpty()) { onAddItem(c, buildNote(), curUri); addedCount++ }
+        clearFields()
+    }
     fun runOcr() {
         val bmp = rawBmp ?: return
         if (boxSize.width <= 0 || boxSize.height <= 0 || isScanning) return
@@ -77,7 +99,7 @@ fun BatchPhotoSplitDialog(
                     }
                 }
                 Box(
-                    Modifier.fillMaxWidth().weight(if (imeOpen) 0.30f else 0.56f).background(Color.Black).clipToBounds()
+                    Modifier.fillMaxWidth().weight(if (imeOpen) 0.34f else 0.56f).background(Color.Black).clipToBounds()
                         .onSizeChanged { boxSize = it }
                         .pointerInput(rawBmp) {
                             detectTapGestures { pos ->
@@ -91,7 +113,10 @@ fun BatchPhotoSplitDialog(
                                 val uy = (pos.y - boxH / 2f - pan.y) / zoom + boxH / 2f
                                 val nx = (ux - (boxW - dispW) / 2f) / dispW; val ny = (uy - (boxH - dispH) / 2f) / dispH
                                 val pad = 0.008f
-                                ocrBoxes.firstOrNull { nx in (it.left - pad)..(it.right + pad) && ny in (it.top - pad)..(it.bottom + pad) }?.let { code = it.text }
+                                ocrBoxes.firstOrNull { nx in (it.left - pad)..(it.right + pad) && ny in (it.top - pad)..(it.bottom + pad) }?.let { hit ->
+                                    values[activeStep] = hit.text
+                                    if (activeStep < 5) activeStep++
+                                }
                             }
                         }
                         .pointerInput(Unit) {
@@ -113,7 +138,7 @@ fun BatchPhotoSplitDialog(
                                 val ox = (size.width - dispW) / 2f; val oy = (size.height - dispH) / 2f
                                 val sw = (2.5f / zoom).coerceAtLeast(0.8f)
                                 ocrBoxes.forEach { box ->
-                                    val picked = box.text == code
+                                    val picked = values.any { it.isNotBlank() && it == box.text }
                                     val tl = Offset(ox + box.left * dispW, oy + box.top * dispH)
                                     val sz = Size((box.right - box.left) * dispW, (box.bottom - box.top) * dispH)
                                     drawRect(if (picked) Color(0x6600E676) else Color(0x55FFEB3B), tl, sz)
@@ -123,30 +148,59 @@ fun BatchPhotoSplitDialog(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.70f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.66f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { runOcr() }, enabled = !isScanning, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), modifier = Modifier.height(34.dp)) {
                             Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
                             Text(if (isScanning) "Đang quét..." else "Quét OCR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         }
                         Text(
-                            if (ocrBoxes.isNotEmpty()) "Đã quét ${ocrBoxes.size} mã — chạm khung vàng" else "Zoom vào mã rồi bấm Quét OCR",
-                            fontSize = 11.5.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f)
+                            "Đang nhập: ${STEP_LABELS[activeStep]}",
+                            fontSize = 11.5.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
                         )
                         if (ocrBoxes.isNotEmpty()) {
                             IconButton(onClick = { ocrBoxes = emptyList() }, modifier = Modifier.size(28.dp)) { Icon(Icons.Default.Clear, "Ẩn khung", modifier = Modifier.size(16.dp)) }
                         }
                     }
-                    OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã hàng *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Ghi chú (tùy chọn)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    fun commit(keepNote: Boolean) {
-                        val c = code.trim()
-                        if (c.isNotEmpty()) { onAddItem(c, note.trim(), curUri); addedCount++ }
-                        code = ""; if (!keepNote) note = ""
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        STEP_CHIPS.forEachIndexed { i, lbl ->
+                            val filled = values[i].isNotBlank()
+                            FilterChip(
+                                selected = activeStep == i,
+                                onClick = { activeStep = i },
+                                label = { Text(if (filled) "$lbl ✓" else lbl, fontSize = 11.sp, fontWeight = if (activeStep == i) FontWeight.Bold else FontWeight.Normal) },
+                                modifier = Modifier.height(30.dp)
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = values[activeStep],
+                            onValueChange = { values[activeStep] = it },
+                            label = { Text(STEP_LABELS[activeStep]) },
+                            singleLine = true,
+                            trailingIcon = { if (values[activeStep].isNotEmpty()) IconButton(onClick = { values[activeStep] = "" }) { Icon(Icons.Default.Clear, "Xóa", Modifier.size(18.dp)) } },
+                            keyboardOptions = KeyboardOptions(imeAction = if (activeStep < 5) ImeAction.Next else ImeAction.Done),
+                            keyboardActions = KeyboardActions(onNext = { activeStep++ }),
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilledTonalButton(
+                            onClick = { activeStep = (activeStep + 1) % 6 },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(52.dp)
+                        ) { Text(if (values[activeStep].isBlank()) "Bỏ qua ›" else "Tiếp ›", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    val preview = buildList {
+                        if (values[0].isNotBlank()) add("Mã: ${values[0].trim()}")
+                        val n = buildNote()
+                        if (n.isNotEmpty()) add(n)
+                    }.joinToString(" • ")
+                    if (preview.isNotEmpty()) {
+                        Text(preview, fontSize = 11.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { commit(true) }, enabled = code.trim().isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp)) { Text("+ Thêm mã nữa", fontSize = 12.sp) }
-                        Button(onClick = { commit(false); if (idx < photoUris.lastIndex) { idx++; resetView(); ocrBoxes = emptyList() } else onDismiss() }, modifier = Modifier.weight(1.2f).height(44.dp)) { Text(if (idx < photoUris.lastIndex) "Xong → Ảnh sau" else "Xong & Hoàn tất", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { commit() }, enabled = values[0].trim().isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp)) { Text("+ Thêm mã nữa", fontSize = 12.sp) }
+                        Button(onClick = { commit(); if (idx < photoUris.lastIndex) { idx++; resetView(); ocrBoxes = emptyList() } else onDismiss() }, modifier = Modifier.weight(1.2f).height(44.dp)) { Text(if (idx < photoUris.lastIndex) "Xong → Ảnh sau" else "Xong & Hoàn tất", fontSize = 12.sp) }
                     }
                 }
             }
