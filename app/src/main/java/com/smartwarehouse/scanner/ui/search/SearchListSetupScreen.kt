@@ -117,7 +117,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -166,6 +166,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 actions = {
                     IconButton(onClick = { pickMultiple.launch("image/*") }) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
                     IconButton(onClick = { showManualAdd = !showManualAdd }) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
+                    IconButton(onClick = { showShip32 = true }) { Icon(Icons.Default.LocalShipping, "Gửi liệu 32") }
                     IconButton(onClick = { showExcelLookup = true }) { Icon(Icons.Default.TableChart, "Tra cứu Excel") }
                     IconButton(onClick = { showHistory = true }) { BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) { Icon(Icons.Default.History, "Lịch sử") } }
                     if (session.isActive) {
@@ -331,6 +332,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\"?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
     }
+    if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
     if (showExcelLookup) { ExcelLookupDialog(onAddCode = { c, n -> vm.addManualItem(ctx, c, n, null, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showInputBox = false }, onDismiss = { showExcelLookup = false }) }
     if (showHistory) {
         DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, { vm.copyUnfoundFromHistory(it, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showHistory = false; showInputBox = false; noticeMsg = "Đã chép mã chưa xong từ ${it.dateLabel}!" }, vm::deleteHistory)
