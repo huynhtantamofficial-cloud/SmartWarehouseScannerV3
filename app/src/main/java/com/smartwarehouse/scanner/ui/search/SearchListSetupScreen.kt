@@ -1,6 +1,10 @@
 package com.smartwarehouse.scanner.ui.search
 
 import android.content.*
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -14,12 +18,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.*
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
+import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -29,12 +36,14 @@ import com.smartwarehouse.scanner.warehouse.WarehouseRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 import javax.inject.Inject
 
 private val ROW_TIME_FMT = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
 private val SMT_AREAS = listOf("Kho tạm", "Pallet QC", "Pallet dưới A Trung", "Dưới ép nhựa")
+private val SOURCE_TAGS = listOf("Thúy Duy", "Nhóm phụ", "MES/RB")
 
 @HiltViewModel
 class SearchListSetupViewModel @Inject constructor(
@@ -46,13 +55,13 @@ class SearchListSetupViewModel @Inject constructor(
     val session = searchListRepo.session
     val history = searchListRepo.history
     init { searchListRepo.checkAndRolloverIfNewDay() }
-
-    fun appendToExcelTable(rawText: String, batchMev: String, zId: String, zName: String) {
-        val parsed = searchListRepo.parseStructuredItems(rawText); if (parsed.isEmpty()) return
+    fun compactTextFor(items: List<SearchTargetItem>): String = searchListRepo.formatCompactReportText(items)
+    fun appendToExcelTable(rawText: String, batchMev: String, sourceTag: String, zId: String, zName: String) {
+        val parsed = searchListRepo.parseStructuredItems(rawText, sourceTag); if (parsed.isEmpty()) return
         viewModelScope.launch { val ex = cartonRepo.findExistingMatchesForTargets(parsed.map { it.code }); searchListRepo.appendStructuredItems(parsed, zId.ifBlank { "default" }, zName.ifBlank { "Kho chính" }, ex, batchMev.trim()) }
     }
-    fun replaceWithNewTable(rawText: String, batchMev: String, zId: String, zName: String) {
-        val parsed = searchListRepo.parseStructuredItems(rawText); if (parsed.isEmpty()) return
+    fun replaceWithNewTable(rawText: String, batchMev: String, sourceTag: String, zId: String, zName: String) {
+        val parsed = searchListRepo.parseStructuredItems(rawText, sourceTag); if (parsed.isEmpty()) return
         viewModelScope.launch { val ex = cartonRepo.findExistingMatchesForTargets(parsed.map { it.code }); searchListRepo.startStructuredSession(parsed, zId.ifBlank { "default" }, zName.ifBlank { "Kho chính" }, ex, batchMev.trim()) }
     }
     fun copyUnfoundFromHistory(entry: DailyHistoryEntry, zId: String, zName: String) {
@@ -63,6 +72,16 @@ class SearchListSetupViewModel @Inject constructor(
     fun updateMev(code: String, mev: String) = searchListRepo.updateItemMev(code, mev)
     fun updateNote(code: String, note: String) = searchListRepo.updateItemNote(code, note)
     fun updateArea(code: String, area: String) = searchListRepo.updateItemArea(code, area)
+    fun updateSourceTag(code: String, tag: String) = searchListRepo.updateItemSourceTag(code, tag)
+    fun attachPhoto(ctx: Context, code: String, uri: Uri, onDone: (String) -> Unit) {
+        viewModelScope.launch {
+            val dKey = session.value.sessionDateKey
+            WarehousePhotoStore.saveCompressedPhoto(ctx, uri, dKey)
+                .onSuccess { path -> searchListRepo.addItemPhotoUri(code, path); onDone("Đã gắn ảnh cho $code") }
+                .onFailure { onDone("Lỗi ảnh: ${it.message}") }
+        }
+    }
+    fun removePhoto(code: String, path: String) { searchListRepo.removeItemPhotoUri(code, path); WarehousePhotoStore.deletePhotoFile(path) }
     fun removeCode(code: String) = searchListRepo.removeItem(code)
     fun archiveNow() = searchListRepo.archiveCurrentSnapshot()
     fun deleteHistory(id: String) = searchListRepo.deleteHistoryEntry(id)
@@ -80,11 +99,17 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     val ctx = LocalContext.current
     var rawText by remember { mutableStateOf("") }
     var batchMev by remember { mutableStateOf(session.batchMev) }
+    var sourceTag by remember { mutableStateOf("Thúy Duy") }
+    var excelQuery by remember { mutableStateOf("") }
     var showInputBox by remember { mutableStateOf(!session.isActive) }
     var showHistory by remember { mutableStateOf(false) }
+    var showExportDialog by remember { mutableStateOf(false) }
     var editingCell by remember { mutableStateOf<Pair<String, String>?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
     var areaDialogCode by remember { mutableStateOf<String?>(null) }
+    var photoDialogCode by remember { mutableStateOf<String?>(null) }
+    var pendingCameraCode by remember { mutableStateOf<String?>(null) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
     var areaFilter by remember { mutableStateOf("Tất cả") }
     var selZoneId by remember { mutableStateOf("") }
     var newZoneName by remember { mutableStateOf("") }
@@ -92,9 +117,35 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var zoneMenuOpen by remember { mutableStateOf(false) }
     var noticeMsg by remember { mutableStateOf<String?>(null) }
 
+    val pickGallery = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = photoDialogCode ?: pendingCameraCode
+        if (uri != null && target != null) vm.attachPhoto(ctx, target, uri) { noticeMsg = it }
+        pendingCameraCode = null
+    }
+    val takeCamera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val target = pendingCameraCode; val camUri = pendingCameraUri
+        if (ok && target != null && camUri != null) vm.attachPhoto(ctx, target, camUri) { noticeMsg = it }
+        pendingCameraCode = null; pendingCameraUri = null
+    }
+    fun launchCameraFor(code: String) {
+        val dir = File(ctx.cacheDir, "cam_tmp").apply { mkdirs() }
+        val file = File(dir, "cam_${System.currentTimeMillis()}.jpg")
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
+        pendingCameraCode = code; pendingCameraUri = uri; takeCamera.launch(uri)
+    }
+
     LaunchedEffect(session.isActive) { if (!session.isActive) showInputBox = true }
     LaunchedEffect(zones) { if (selZoneId.isEmpty() && zones.isNotEmpty()) selZoneId = zones.first().recordId; if (zones.isEmpty()) newMode = true }
-    val visibleItems = remember(session.items, areaFilter) { if (areaFilter == "Tất cả") session.items else session.items.filter { it.targetArea.contains(areaFilter, true) } }
+    val visibleItems = remember(session.items, areaFilter, excelQuery) {
+        session.items.filter { it ->
+            (areaFilter == "Tất cả" || it.targetArea.contains(areaFilter, true)) && it.matchesExcelQuery(excelQuery)
+        }
+    }
+    fun copyCompact(list: List<SearchTargetItem>, label: String) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText("ReportText", vm.compactTextFor(list)))
+        noticeMsg = "Đã copy văn bản ($label) — dán gửi ngay!"; showExportDialog = false
+    }
 
     Scaffold(
         topBar = {
@@ -105,7 +156,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     IconButton(onClick = { showHistory = true }) { BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) { Icon(Icons.Default.History, "Lịch sử") } }
                     if (session.isActive) {
                         IconButton(onClick = { showInputBox = !showInputBox }) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Thêm list") }
-                        IconButton(onClick = { ExcelTableImageExporter.exportAndShare(ctx, session).onSuccess { noticeMsg = "Đã lưu ảnh full cột & mở chia sẻ!" }.onFailure { noticeMsg = "Lỗi: ${it.message}" } }) { Icon(Icons.Default.Share, "Gửi ảnh") }
+                        IconButton(onClick = { showExportDialog = true }) { Icon(Icons.Default.Share, "Xuất báo cáo") }
                         IconButton(onClick = vm::clearAll) { Icon(Icons.Default.DeleteOutline, "Xóa", tint = MaterialTheme.colorScheme.error) }
                     }
                 }
@@ -153,20 +204,25 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                                 noticeMsg = "Đã copy Lệnh Prompt chuẩn! Dán kèm ảnh vào Gemini."
                             }, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.height(32.dp)) { Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)); Text("Copy Prompt", fontSize = 11.5.sp) }
                         }
-                        OutlinedTextField(value = rawText, onValueChange = { rawText = it }, placeholder = { Text("VD: 1011909565000T | - | - | Thùng 25, 26...") }, modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp, max = 140.dp))
-                        OutlinedTextField(value = batchMev, onValueChange = { batchMev = it }, label = { Text("Mã MEV chung (nếu dòng chưa có)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            SOURCE_TAGS.forEach { tag -> FilterChip(selected = sourceTag == tag, onClick = { sourceTag = tag }, label = { Text("Nguồn: $tag", fontSize = 11.5.sp) }) }
+                        }
+                        OutlinedTextField(value = sourceTag, onValueChange = { sourceTag = it }, label = { Text("Nhãn nguồn/nhóm giao việc") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = rawText, onValueChange = { rawText = it }, placeholder = { Text("VD: 1010410106118 | EGSU3598232 | - | VA1C-X-01-02 • SL: 20000") }, modifier = Modifier.fillMaxWidth().heightIn(min = 86.dp, max = 135.dp))
+                        OutlinedTextField(value = batchMev, onValueChange = { batchMev = it }, label = { Text("Mã MEV / Cont chung (nếu dòng chưa có)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                         val z = zones.firstOrNull { it.recordId == selZoneId }
                         if (session.isActive) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { vm.appendToExcelTable(rawText, batchMev, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false; noticeMsg = "Đã cộng thêm & chia cột tự động!" }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.weight(1.35f).height(46.dp)) { Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("+ Cộng thêm list", fontSize = 12.sp) }
-                                OutlinedButton(onClick = { vm.replaceWithNewTable(rawText, batchMev, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.weight(1f).height(46.dp)) { Text("Tạo mới", fontSize = 12.sp) }
+                                Button(onClick = { vm.appendToExcelTable(rawText, batchMev, sourceTag, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false; noticeMsg = "Đã cộng thêm list ($sourceTag)!" }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.weight(1.35f).height(46.dp)) { Icon(Icons.Default.Add, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("+ Cộng thêm list", fontSize = 12.sp) }
+                                OutlinedButton(onClick = { vm.replaceWithNewTable(rawText, batchMev, sourceTag, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.weight(1f).height(46.dp)) { Text("Tạo mới", fontSize = 12.sp) }
                             }
                         } else {
-                            Button(onClick = { vm.replaceWithNewTable(rawText, batchMev, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Tạo bảng Excel Mini (Tự chia cột)", fontWeight = FontWeight.Bold) }
+                            Button(onClick = { vm.replaceWithNewTable(rawText, batchMev, sourceTag, z?.recordId.orEmpty(), z?.name.orEmpty()); rawText = ""; showInputBox = false }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.fillMaxWidth().height(48.dp)) { Text("Tạo bảng Excel Mini (Tự chia cột)", fontWeight = FontWeight.Bold) }
                         }
                     }
                 }
             }
+
             if (session.isActive) {
                 item(key = "table_header") {
                     Row(Modifier.fillMaxWidth().padding(bottom = 2.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
@@ -174,10 +230,17 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         TextButton(onClick = { vm.archiveNow(); noticeMsg = "Đã lưu bản ghi ngày ${session.sessionDateLabel} vào Lịch sử!" }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) { Text("Lưu lịch sử ngay", fontSize = 12.sp) }
                     }
                     noticeMsg?.let { Text(it, color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.sp, modifier = Modifier.padding(bottom = 4.dp)) }
+                    OutlinedTextField(
+                        value = excelQuery, onValueChange = { excelQuery = it }, singleLine = true,
+                        placeholder = { Text("Tìm kiểu Excel: gõ vài số đầu/giữa/đuôi...", fontSize = 12.5.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                        trailingIcon = { if (excelQuery.isNotEmpty()) IconButton(onClick = { excelQuery = "" }) { Icon(Icons.Default.Clear, "Xóa tìm") } },
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                    )
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("Tất cả", "Kho tạm", "Pallet QC", "A Trung", "Ép nhựa").forEach { tag -> FilterChip(selected = areaFilter == tag, onClick = { areaFilter = tag }, label = { Text(tag, fontSize = 11.5.sp) }) }
                     }
-                    OutlinedButton(onClick = { ExcelTableImageExporter.exportAndShare(ctx, session).onSuccess { noticeMsg = "Đã lưu ảnh full cột & mở chia sẻ!" }.onFailure { noticeMsg = "Lỗi: ${it.message}" } }, modifier = Modifier.fillMaxWidth().height(38.dp)) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Chụp & Gửi ảnh bảng cho sếp (Full cột)", fontSize = 12.5.sp) }
+                    OutlinedButton(onClick = { showExportDialog = true }, modifier = Modifier.fillMaxWidth().height(38.dp)) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Xuất Ảnh (3 chế độ) / Văn bản gọn", fontSize = 12.5.sp) }
                     Spacer(Modifier.height(6.dp))
                     Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).border(1.dp, Color(0xFF424242)).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("✓", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.width(38.dp).padding(horizontal = 12.dp))
@@ -205,16 +268,75 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                                 Text("Khu: ", color = txtColor.copy(alpha = 0.65f), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                 Text(item.targetArea.ifEmpty { "Chọn khu tìm" }, color = if (item.targetArea.isEmpty()) txtColor.copy(alpha = 0.45f) else if (item.found) Color(0xFF80D8FF) else Color(0xFF1565C0), fontWeight = FontWeight.Bold, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                             }
-                            FastExcelCell("MEV:", item.mevCode, "Nhập MEV", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.48f))
+                            FastExcelCell("MEV/Cont:", item.mevCode, "MEV/Cont", txtColor, editingCell == (item.code to "MEV"), { editingCell = item.code to "MEV" }, { editingCell = null }, { vm.updateMev(item.code, it) }, Modifier.weight(0.48f))
                         }
                         Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
-                            FastExcelCell("Chi tiết:", item.note, "Thùng, SL, KT, Kg...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(1f))
+                            FastExcelCell("Nguồn:", item.sourceTag, "Thúy Duy/Nhóm/MES", txtColor, editingCell == (item.code to "TAG"), { editingCell = item.code to "TAG" }, { editingCell = null }, { vm.updateSourceTag(item.code, it) }, Modifier.weight(0.52f))
+                            Row(Modifier.weight(0.48f).border(0.5.dp, Color(0xFFBDBDBD)).clickable { photoDialogCode = item.code }.padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Default.PhotoCamera, null, tint = if (item.photoUris.isNotEmpty()) Color(0xFF00E676) else txtColor.copy(alpha = 0.65f), modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Ảnh (${item.photoUris.size}/3)", color = txtColor, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(start = 38.dp), verticalAlignment = Alignment.CenterVertically) {
+                            FastExcelCell("Chi tiết:", item.note, "Vị trí, SL, QC, loại liệu...", txtColor, editingCell == (item.code to "NOTE"), { editingCell = item.code to "NOTE" }, { editingCell = null }, { vm.updateNote(item.code, it) }, Modifier.weight(1f))
                             Box(Modifier.width(34.dp).height(28.dp).border(0.5.dp, Color(0xFFBDBDBD)).clickable { deletingCode = item.code }, contentAlignment = Alignment.Center) { Icon(Icons.Default.DeleteOutline, "Xóa mã", tint = Color(0xFFEF5350), modifier = Modifier.size(16.dp)) }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showExportDialog = false },
+            title = { Text("Chọn kiểu xuất báo cáo", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("XUẤT ẢNH CHO SẾP", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
+                    Button(onClick = { showExportDialog = false; ExcelTableImageExporter.exportAndShare(ctx, session, ExportImageMode.ALL).onSuccess { noticeMsg = "Đã xuất ảnh tổng kết!" }.onFailure { noticeMsg = "Lỗi: ${it.message}" } }, modifier = Modifier.fillMaxWidth()) { Text("1. Ảnh tổng kết (Tất cả)") }
+                    OutlinedButton(onClick = { showExportDialog = false; ExcelTableImageExporter.exportAndShare(ctx, session, ExportImageMode.UNFOUND).onSuccess { noticeMsg = "Đã xuất ảnh chưa tìm thấy!" }.onFailure { noticeMsg = "Lỗi: ${it.message}" } }, modifier = Modifier.fillMaxWidth()) { Text("2. Ảnh chưa tìm thấy") }
+                    OutlinedButton(onClick = { showExportDialog = false; ExcelTableImageExporter.exportAndShare(ctx, session, ExportImageMode.FOUND).onSuccess { noticeMsg = "Đã xuất ảnh đã tìm thấy!" }.onFailure { noticeMsg = "Lỗi: ${it.message}" } }, modifier = Modifier.fillMaxWidth()) { Text("3. Ảnh đã tìm thấy") }
+                    HorizontalDivider(Modifier.padding(vertical = 4.dp))
+                    Text("XUẤT VĂN BẢN GỌN (MÃ + TRẠNG THÁI)", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1565C0))
+                    OutlinedButton(onClick = { copyCompact(session.items, "Tất cả") }, modifier = Modifier.fillMaxWidth()) { Text("Copy văn bản gọn (Tất cả)") }
+                    OutlinedButton(onClick = { copyCompact(session.items.filter { !it.found }, "Chưa tìm thấy") }, modifier = Modifier.fillMaxWidth()) { Text("Copy văn bản (Chỉ chưa tìm thấy)") }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showExportDialog = false }) { Text("Đóng") } }
+        )
+    }
+    photoDialogCode?.let { code ->
+        val curItem = session.items.firstOrNull { it.code == code }
+        val photos = curItem?.photoUris.orEmpty()
+        AlertDialog(
+            onDismissRequest = { photoDialogCode = null },
+            title = { Text("Ảnh mã $code (${photos.size}/3)", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (photos.size < 3) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = { pendingCameraCode = code; launchCameraFor(code) }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp", fontSize = 12.sp) }
+                            OutlinedButton(onClick = { pickGallery.launch("image/*") }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Thư viện", fontSize = 12.sp) }
+                        }
+                    }
+                    photos.forEachIndexed { idx, path ->
+                        val bmp = remember(path) { BitmapFactory.decodeFile(path)?.asImageBitmap() }
+                        Card(shape = RoundedCornerShape(8.dp)) {
+                            Column(Modifier.padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Text("Ảnh ${idx + 1} (tem / thùng / ghi chú)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                    IconButton(onClick = { vm.removePhoto(code, path) }, modifier = Modifier.size(24.dp)) { Icon(Icons.Default.Delete, "Xóa ảnh", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp)) }
+                                }
+                                if (bmp != null) Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().height(150.dp))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { photoDialogCode = null }) { Text("Xong") } }
+        )
     }
     areaDialogCode?.let { code ->
         AlertDialog(onDismissRequest = { areaDialogCode = null }, title = { Text("Chọn khu vực tìm mã $code", fontSize = 16.sp) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { SMT_AREAS.forEach { area -> OutlinedButton(onClick = { vm.updateArea(code, area); areaDialogCode = null }, modifier = Modifier.fillMaxWidth()) { Text(area) } } } }, confirmButton = { TextButton(onClick = { areaDialogCode = null }) { Text("Đóng") } })
