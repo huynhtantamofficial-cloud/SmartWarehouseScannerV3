@@ -1,35 +1,55 @@
 package com.smartwarehouse.scanner.ui.search
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.view.Surface
+import android.graphics.*
+import android.media.ExifInterface
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.*
-import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.view.PreviewView
-import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.*
-import androidx.core.content.ContextCompat
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.content.FileProvider
 import com.smartwarehouse.scanner.search.Ship32Store
 import kotlinx.coroutines.*
-import java.io.File
-import java.util.concurrent.TimeUnit
+import java.io.*
+
+private fun saveNativePhoto(ctx: android.content.Context, tmp: File, forcePortrait: Boolean): Result<String> = runCatching {
+    val bytes = tmp.readBytes()
+    val exifDeg = runCatching {
+        when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            else -> 0
+        }
+    }.getOrDefault(0)
+    val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bd)
+    val swapped = exifDeg == 90 || exifDeg == 270
+    val effW = if (swapped) bd.outHeight else bd.outWidth
+    val effH = if (swapped) bd.outWidth else bd.outHeight
+    val totalDeg = (exifDeg + if (forcePortrait && effW > effH) 90 else 0) % 360
+    val out = File(Ship32Store.photoDir(ctx), "s32_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
+    if (totalDeg == 0) {
+        out.writeBytes(bytes)
+    } else {
+        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Lỗi giải mã ảnh")
+        val m = Matrix().apply { postRotate(totalDeg.toFloat()) }
+        val rot = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        src.recycle()
+        out.outputStream().use { rot.compress(Bitmap.CompressFormat.JPEG, 96, it) }
+        rot.recycle()
+    }
+    out.absolutePath
+}
 
 @Composable
 fun Ship32CameraDialog(
@@ -39,110 +59,75 @@ fun Ship32CameraDialog(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
-    val owner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
-    val mainExec = remember { ContextCompat.getMainExecutor(ctx) }
-    var hasPerm by remember { mutableStateOf(ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) }
-    val reqPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { hasPerm = it }
-    var isLandscape by remember { mutableStateOf(false) }
-    var torchOn by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
+    var lockPortrait by remember { mutableStateOf(true) }
+    var pendingFile by remember { mutableStateOf<File?>(null) }
     var captured by remember { mutableIntStateOf(0) }
-    var statusMsg by remember { mutableStateOf("Chạm vào màn hình để lấy nét") }
-    var camera by remember { mutableStateOf<Camera?>(null) }
-    var imgCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    var statusMsg by remember { mutableStateOf("Đang mở camera điện thoại...") }
 
-    LaunchedEffect(Unit) { if (!hasPerm) reqPerm.launch(Manifest.permission.CAMERA) }
-    DisposableEffect(Unit) {
-        onDispose {
-            runCatching { camera?.cameraControl?.enableTorch(false) }
-            runCatching { ProcessCameraProvider.getInstance(ctx).get().unbindAll() }
+    val takePic = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val f = pendingFile
+        pendingFile = null
+        if (!ok || f == null || !f.exists()) {
+            f?.delete()
+            if (captured == 0) onDismiss() else statusMsg = "Đã chụp $captured tấm"
+            return@rememberLauncherForActivityResult
+        }
+        busy = true; statusMsg = "Đang lưu ảnh gốc..."
+        scope.launch(Dispatchers.IO) {
+            val saved = saveNativePhoto(ctx, f, lockPortrait)
+            f.delete()
+            withContext(Dispatchers.Main) {
+                saved.onSuccess { path ->
+                    captured++
+                    statusMsg = "Đã lưu tấm #$captured (ảnh gốc)"
+                    onPhotoCaptured(path)
+                    if (singleShot) onDismiss()
+                }.onFailure { statusMsg = "Lỗi lưu: ${it.message}" }
+                busy = false
+            }
         }
     }
 
-    fun shoot() {
-        val cap = imgCapture ?: return
-        if (busy) return
-        busy = true; statusMsg = "Đang lưu ảnh gốc..."
-        val tmp = File(ctx.cacheDir, "raw_${System.currentTimeMillis()}.jpg")
-        cap.targetRotation = if (isLandscape) Surface.ROTATION_90 else Surface.ROTATION_0
-        cap.takePicture(ImageCapture.OutputFileOptions.Builder(tmp).build(), mainExec, object : ImageCapture.OnImageSavedCallback {
-            override fun onImageSaved(res: ImageCapture.OutputFileResults) {
-                scope.launch(Dispatchers.IO) {
-                    val bytes = runCatching { tmp.readBytes() }.getOrNull()
-                    tmp.delete()
-                    val saved = bytes?.let { Ship32Store.saveOriginalBytes(ctx, it) }
-                    withContext(Dispatchers.Main) {
-                        saved?.onSuccess { path ->
-                            captured++
-                            statusMsg = "Đã lưu tấm #$captured (ảnh gốc)"
-                            onPhotoCaptured(path)
-                            if (singleShot) onDismiss()
-                        }?.onFailure { statusMsg = "Lỗi lưu: ${it.message}" }
-                        busy = false
-                    }
-                }
-            }
-            override fun onError(exc: ImageCaptureException) {
-                tmp.delete(); statusMsg = "Lỗi chụp: ${exc.message}"; busy = false
-            }
-        })
+    fun launchCam() {
+        runCatching {
+            val dir = File(ctx.cacheDir, "cam_tmp").apply { mkdirs() }
+            val f = File(dir, "raw_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+            pendingFile = f
+            takePic.launch(uri)
+        }.onFailure { statusMsg = "Lỗi mở camera: ${it.message}" }
     }
 
+    LaunchedEffect(Unit) { launchCam() }
+
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 8.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                    TextButton(onClick = { isLandscape = !isLandscape }) {
-                        Icon(if (isLandscape) Icons.Default.StayCurrentLandscape else Icons.Default.StayCurrentPortrait, null, tint = Color.Yellow, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(3.dp))
-                        Text(if (isLandscape) "Khóa Ngang" else "Khóa Dọc", color = Color.Yellow, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    }
-                    IconButton(onClick = { torchOn = !torchOn; camera?.cameraControl?.enableTorch(torchOn) }, modifier = Modifier.size(34.dp)) {
-                        Icon(if (torchOn) Icons.Default.FlashOn else Icons.Default.FlashOff, "Đèn", tint = if (torchOn) Color.Yellow else Color.White)
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
+        Surface(Modifier.fillMaxSize(), color = Color(0xFF121212)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding(), verticalArrangement = Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
-                Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    if (!hasPerm) {
-                        Button(onClick = { reqPerm.launch(Manifest.permission.CAMERA) }) { Text("Cấp quyền Camera") }
-                    } else {
-                        AndroidView(
-                            factory = { c ->
-                                PreviewView(c).apply {
-                                    scaleType = PreviewView.ScaleType.FIT_CENTER
-                                    val future = ProcessCameraProvider.getInstance(c)
-                                    future.addListener({
-                                        val provider = future.get()
-                                        val prev = Preview.Builder().build().also { it.setSurfaceProvider(surfaceProvider) }
-                                        val cap = ImageCapture.Builder().setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY).build()
-                                        provider.unbindAll()
-                                        camera = provider.bindToLifecycle(owner, CameraSelector.DEFAULT_BACK_CAMERA, prev, cap)
-                                        imgCapture = cap
-                                    }, mainExec)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize().pointerInput(Unit) {
-                                detectTapGestures { off ->
-                                    camera?.let { cam ->
-                                        val pt = SurfaceOrientedMeteringPointFactory(size.width.toFloat(), size.height.toFloat()).createPoint(off.x, off.y)
-                                        cam.cameraControl.startFocusAndMetering(FocusMeteringAction.Builder(pt).setAutoCancelDuration(3, TimeUnit.SECONDS).build())
-                                        statusMsg = "Đã lấy nét"
-                                    }
-                                }
-                            }
-                        )
-                        Text(statusMsg, color = Color.White, fontSize = 12.sp, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).background(Color(0x99000000)).padding(horizontal = 10.dp, vertical = 4.dp))
+                Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (busy) CircularProgressIndicator(color = Color(0xFF00E676))
+                    Text(statusMsg, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    FilterChip(
+                        selected = lockPortrait,
+                        onClick = { lockPortrait = !lockPortrait },
+                        label = { Text(if (lockPortrait) "Khóa dọc: BẬT (tự xoay đứng)" else "Khóa dọc: TẮT (theo máy)", fontSize = 13.sp) },
+                        leadingIcon = { Icon(if (lockPortrait) Icons.Default.StayCurrentPortrait else Icons.Default.ScreenRotation, null, Modifier.size(18.dp)) }
+                    )
+                    Button(
+                        onClick = { launchCam() }, enabled = !busy,
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
+                        modifier = Modifier.fillMaxWidth().height(54.dp)
+                    ) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(8.dp)); Text(if (captured == 0) "Mở Camera" else "Chụp tiếp tấm #${captured + 1}", fontWeight = FontWeight.Bold, fontSize = 15.sp) }
+                    OutlinedButton(onClick = onDismiss, enabled = !busy, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("Xong ($captured ảnh)", color = Color.White, fontSize = 14.sp)
                     }
                 }
-                Row(Modifier.fillMaxWidth().background(Color(0xFF121212)).padding(horizontal = 18.dp, vertical = 14.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Text("Đã chụp: $captured", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.width(96.dp))
-                    Box(Modifier.size(70.dp).background(if (busy) Color.Gray else Color.White, CircleShape).border(4.dp, Color(0xFF69F0AE), CircleShape).clickable(enabled = !busy && hasPerm) { shoot() }, contentAlignment = Alignment.Center) {
-                        if (busy) CircularProgressIndicator(Modifier.size(28.dp), color = Color.White, strokeWidth = 3.dp)
-                    }
-                    Button(onClick = onDismiss, modifier = Modifier.width(96.dp)) { Text("Xong", fontWeight = FontWeight.Bold) }
-                }
+                Spacer(Modifier.height(16.dp))
             }
         }
     }

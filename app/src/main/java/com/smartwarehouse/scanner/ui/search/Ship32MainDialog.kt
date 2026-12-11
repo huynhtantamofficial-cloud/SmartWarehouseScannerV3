@@ -201,7 +201,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                             Button(
                                 onClick = { Ship32ShareHelper.sharePhotos(ctx, allPhotos).onSuccess { msg = "Đang gửi $it ảnh" }.onFailure { msg = it.message } },
                                 enabled = allPhotos.isNotEmpty(),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.height(34.dp)
                             ) { Icon(Icons.Default.Share, null, Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text("Gửi tất cả (${allPhotos.size})", fontSize = 11.5.sp) }
                             OutlinedButton(
@@ -220,9 +220,9 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                             Text("Ảnh nguyên Pallet (${palletPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             Button(
                                 onClick = { camMode = "PALLET" },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100)),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100), contentColor = Color.White),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp), modifier = Modifier.height(34.dp)
-                            ) { Icon(Icons.Default.LocalShipping, null, Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(if (pallet.status == PalletStatus.SENT) "Chụp thêm" else "Chụp & Chốt gửi", fontSize = 11.5.sp) }
+                            ) { Icon(Icons.Default.LocalShipping, null, Modifier.size(15.dp)); Spacer(Modifier.width(4.dp)); Text(if (pallet.status == PalletStatus.SENT) "✓ Đã chốt (+Ảnh)" else "Chụp & Chốt gửi", fontSize = 11.5.sp) }
                         }
                         if (palletPhotos.isNotEmpty()) {
                             Spacer(Modifier.height(6.dp))

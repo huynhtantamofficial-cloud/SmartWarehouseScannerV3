@@ -2,4 +2,6 @@
 <paths>
     <files-path name="warehouse_backups" path="backups/" />
     <cache-path name="shared_backups" path="share/" />
+    <files-path name="ship32_photos" path="ship32_photos/" />
+    <cache-path name="cam_tmp" path="cam_tmp/" />
 </paths>
