@@ -100,7 +100,7 @@ class SearchListSetupViewModel @Inject constructor(
         val newCode = newRaw.trim()
         if (newCode.isEmpty() || newCode == oldCode) return
         val oldItem = session.value.items.firstOrNull { it.code == oldCode } ?: return
-        if (session.value.items.any { it.code.equals(newCode, ignoreCase = true) && it.code != oldCode }) { onDone("Mã "$newCode" đã tồn tại!"); return }
+        if (session.value.items.any { it.code.equals(newCode, ignoreCase = true) && it.code != oldCode }) { onDone("Mã [$newCode] đã tồn tại!"); return }
         viewModelScope.launch {
             val updated = oldItem.copy(code = newCode, photoUris = emptyList())
             searchListRepo.removeItem(oldCode)
@@ -348,7 +348,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         SinglePhotoViewerDialog(code, path, { launchCamera(code) }, { pickOne.launch("image/*") }, { vm.clearPhoto(code) }, { photoDialogCode = null })
     }
     confirmEditCode?.let { target ->
-        AlertDialog(onDismissRequest = { confirmEditCode = null }, title = { Text("Sửa mã hàng?") }, text = { Text("Bạn có chắc muốn sửa mã "$target" không?") }, confirmButton = { Button(onClick = { editingCodeTarget = target; editingCodeText = target; confirmEditCode = null }) { Text("Sửa") } }, dismissButton = { TextButton(onClick = { confirmEditCode = null }) { Text("Hủy") } })
+        AlertDialog(onDismissRequest = { confirmEditCode = null }, title = { Text("Sửa mã hàng?") }, text = { Text("Bạn có chắc muốn sửa mã [$target] không?") }, confirmButton = { Button(onClick = { editingCodeTarget = target; editingCodeText = target; confirmEditCode = null }) { Text("Sửa") } }, dismissButton = { TextButton(onClick = { confirmEditCode = null }) { Text("Hủy") } })
     }
     editingCodeTarget?.let { target ->
         AlertDialog(onDismissRequest = { editingCodeTarget = null }, title = { Text("Chỉnh sửa mã hàng", fontSize = 16.sp, fontWeight = FontWeight.Bold) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(value = editingCodeText, onValueChange = { editingCodeText = it }, label = { Text("Mã hàng mới") }, singleLine = true, modifier = Modifier.fillMaxWidth()); if (editingCodeText.contains("To") || editingCodeText.contains("TO") || editingCodeText.contains("to")) { OutlinedButton(onClick = { editingCodeText = editingCodeText.replace("To", "T0").replace("TO", "T0").replace("to", "T0") }, modifier = Modifier.fillMaxWidth()) { Text("Sửa nhanh To/TO → T0", fontSize = 12.sp) } } } }, confirmButton = { Button(onClick = { vm.renameCode(target, editingCodeText, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()) { noticeMsg = it }; editingCodeTarget = null }, enabled = editingCodeText.trim().isNotEmpty()) { Text("Lưu") } }, dismissButton = { TextButton(onClick = { editingCodeTarget = null }) { Text("Hủy") } })
