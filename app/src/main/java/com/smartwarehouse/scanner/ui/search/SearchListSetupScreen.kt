@@ -179,55 +179,78 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Tìm Liệu SMT", fontWeight = FontWeight.Bold, maxLines = 1) },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Quay lại") } },
+                title = {
+                    val t = if (session.isActive) "Tìm liệu (${session.foundCount}/${session.totalCount})" else "Tìm liệu"
+                    Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
                 actions = {
-                    IconButton(onClick = { pickMultiple.launch("image/*") }) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
-                    IconButton(onClick = { showManualAdd = !showManualAdd }) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
+                    IconButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
+                    IconButton(onClick = { showManualAdd = !showManualAdd }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
                     IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
-                    IconButton(onClick = { showMatLib = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Inventory2, "Thông tin liệu") }
-                    IconButton(onClick = { showShip32 = true }) { Icon(Icons.Default.LocalShipping, "Gửi liệu 32") }
-                    IconButton(onClick = { showExcelLookup = true }) { Icon(Icons.Default.TableChart, "Tra cứu Excel") }
-                    IconButton(onClick = { showHistory = true }) { BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) { Icon(Icons.Default.History, "Lịch sử") } }
                     if (session.isActive) {
-                        IconButton(onClick = { showInputBox = !showInputBox }) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
-                        IconButton(onClick = { showExportDialog = true }) { Icon(Icons.Default.Share, "Xuất báo cáo") }
-                        IconButton(onClick = vm::clearAll) { Icon(Icons.Default.DeleteOutline, "Xóa hết", tint = MaterialTheme.colorScheme.error) }
+                        IconButton(onClick = { showInputBox = !showInputBox }, modifier = Modifier.size(36.dp)) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
+                        IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Share, "Xuất báo cáo") }
+                        IconButton(onClick = vm::clearAll, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.DeleteOutline, "Xóa hết", tint = MaterialTheme.colorScheme.error) }
                     }
                 }
             )
         },
-        bottomBar = {
+        floatingActionButton = {
             if (session.isActive) {
-                Surface(tonalElevation = 4.dp, shadowElevation = 6.dp, modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-                    Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            FilterChip(selected = !newMode && zones.isNotEmpty(), onClick = { if (zones.isNotEmpty()) newMode = false }, label = { Text("Khu có sẵn", fontSize = 12.sp) })
-                            FilterChip(selected = newMode, onClick = { newMode = true }, label = { Text("+ Khu mới", fontSize = 12.sp) })
-                            Spacer(Modifier.weight(1f))
-                            Text("${session.foundCount}/${session.totalCount} đã có", fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20), fontSize = 13.sp)
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        val z = activeZone ?: zones.firstOrNull()
+                        if (z != null) vm.startScanInZone(z.recordId, z.name, onStartScanInZone)
+                        else vm.startScanNewZone("Kho chính", onStartScanInZone)
+                    },
+                    icon = { Icon(Icons.Default.CameraAlt, "Quét tìm") },
+                    text = { Text("Quét", fontWeight = FontWeight.Bold) },
+                    containerColor = Color(0xFF1B5E20),
+                    contentColor = Color.White
+                )
+            }
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = !showShip32 && !showMatLib && !showExcelLookup && !showHistory,
+                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = false },
+                    icon = { Icon(Icons.Default.PlaylistAddCheck, "Tìm liệu") },
+                    label = { Text("Tìm liệu", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = showShip32,
+                    onClick = { showMatLib = false; showExcelLookup = false; showHistory = false; showShip32 = true },
+                    icon = { Icon(Icons.Default.LocalShipping, "Gửi 32") },
+                    label = { Text("Gửi 32", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = showMatLib,
+                    onClick = { showShip32 = false; showExcelLookup = false; showHistory = false; showMatLib = true },
+                    icon = { Icon(Icons.Default.Inventory2, "TT Liệu") },
+                    label = { Text("TT Liệu", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = showExcelLookup,
+                    onClick = { showShip32 = false; showMatLib = false; showHistory = false; showExcelLookup = true },
+                    icon = { Icon(Icons.Default.TableChart, "Excel") },
+                    label = { Text("Excel", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = showHistory,
+                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = true },
+                    icon = {
+                        BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) {
+                            Icon(Icons.Default.History, "Lịch sử")
                         }
-                        if (newMode || zones.isEmpty()) {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(value = newZoneName, onValueChange = { newZoneName = it }, placeholder = { Text("Tên khu mới", fontSize = 13.sp) }, singleLine = true, modifier = Modifier.weight(1f))
-                                Button(onClick = { vm.startScanNewZone(newZoneName, onStartScanInZone) }, enabled = newZoneName.trim().isNotEmpty(), modifier = Modifier.height(50.dp)) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(4.dp)); Text("Quét") }
-                            }
-                        } else {
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(Modifier.weight(1f)) {
-                                    OutlinedButton(onClick = { zoneMenuOpen = true }, modifier = Modifier.fillMaxWidth().height(46.dp)) { Text(activeZone?.name ?: "Chọn khu vực", maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f)); Icon(Icons.Default.ArrowDropDown, null) }
-                                    DropdownMenu(expanded = zoneMenuOpen, onDismissRequest = { zoneMenuOpen = false }) { zones.forEach { z -> DropdownMenuItem(text = { Text("${z.name} (${z.inStockCount} thùng)") }, onClick = { selZoneId = z.recordId; zoneMenuOpen = false }) } }
-                                }
-                                Button(onClick = { if (activeZone != null) vm.startScanInZone(activeZone.recordId, activeZone.name, onStartScanInZone) }, enabled = activeZone != null, modifier = Modifier.height(46.dp)) { Icon(Icons.Default.CameraAlt, null); Spacer(Modifier.width(6.dp)); Text("Quét tìm") }
-                            }
-                        }
-                    }
-                }
+                    },
+                    label = { Text("Lịch sử", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                )
             }
         }
     ) { pad ->
 
-        LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 8.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 8.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)) {
             if (showManualAdd) {
                 item(key = "manual_add") {
                     Card(shape = RoundedCornerShape(8.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {

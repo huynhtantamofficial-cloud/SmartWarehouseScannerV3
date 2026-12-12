@@ -29,7 +29,7 @@ object Routes {
 @Composable
 fun AppNavigation() {
     val navController = rememberNavController()
-    NavHost(navController = navController, startDestination = Routes.HOME) {
+    NavHost(navController = navController, startDestination = Routes.SEARCH_LIST) {
         composable(Routes.HOME) {
             ZoneListScreen(
                 onOpenCamera = { navController.navigate(Routes.camera(it)) },
