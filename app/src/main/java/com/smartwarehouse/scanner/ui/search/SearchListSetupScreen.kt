@@ -151,7 +151,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
 
     LaunchedEffect(session.isActive) { if (!session.isActive) showInputBox = true }
     LaunchedEffect(zones) { if (selZoneId.isEmpty() && zones.isNotEmpty()) selZoneId = zones.first().recordId; if (zones.isEmpty()) newMode = true }
-    val visibleItems = remember(session.items, excelQuery) { session.items.filter { it.matchesExcelQuery(excelQuery) } }
+    val visibleItems = remember(session.items, excelQuery) { CodeSortHelper.sortItems(session.items.filter { it.matchesExcelQuery(excelQuery) }) }
     fun copyCompact(list: List<SearchTargetItem>, label: String) {
         (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Report", vm.compactTextFor(list)))
         noticeMsg = "Đã copy ($label) — dán gửi ngay!"; showExportDialog = false

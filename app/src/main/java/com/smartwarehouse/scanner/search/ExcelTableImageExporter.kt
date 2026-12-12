@@ -17,7 +17,7 @@ enum class ExportImageMode(val titleLabel: String, val filePrefix: String) {
 object ExcelTableImageExporter {
     fun exportAndShare(ctx: Context, s: ActiveSearchSession, mode: ExportImageMode = ExportImageMode.ALL): Result<Uri> {
         val list = when (mode) { ExportImageMode.ALL -> s.items; ExportImageMode.UNFOUND -> s.items.filter { !it.found }; ExportImageMode.FOUND -> s.items.filter { it.found } }
-        return exportItems(ctx, s.sessionDateLabel, list, mode)
+        return exportItems(ctx, s.sessionDateLabel, CodeSortHelper.sortItems(list), mode)
     }
     fun exportHistoryAndShare(ctx: Context, e: DailyHistoryEntry): Result<Uri> = exportItems(ctx, e.dateLabel, e.items, ExportImageMode.ALL)
     private fun exportItems(ctx: Context, dLbl: String, items: List<SearchTargetItem>, mode: ExportImageMode): Result<Uri> = runCatching {
