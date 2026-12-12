@@ -318,7 +318,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     }
 
     if (batchPhotoUris.isNotEmpty()) {
-        BatchPhotoSplitDialog(
+        BatchPhotoSplitDialog(activePendingCodes = session.items.filter { !it.found }.map { it.code.trim().uppercase() }.toSet(), 
             photoUris = batchPhotoUris,
             onAddItem = { c, n, u -> vm.addManualItem(ctx, c, n, u, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showInputBox = false; noticeMsg = "Đã lưu $c!" },
             onDismiss = { batchPhotoUris = emptyList() }

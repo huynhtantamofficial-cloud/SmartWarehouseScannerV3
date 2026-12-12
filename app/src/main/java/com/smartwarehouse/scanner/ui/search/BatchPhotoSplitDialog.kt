@@ -33,6 +33,7 @@ private val STEP_LABELS = listOf("Mã hàng *", "Vị trí", "Mã Cont", "Mã ME
 @Composable
 fun BatchPhotoSplitDialog(
     photoUris: List<Uri>,
+    activePendingCodes: Set<String> = emptySet(),
     onAddItem: (code: String, note: String, uri: Uri?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -46,6 +47,9 @@ fun BatchPhotoSplitDialog(
     var ocrBoxes by remember { mutableStateOf<List<OcrBox>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
     val values = remember { mutableStateListOf("", "", "", "", "", "") }
+    val addedInBatch = remember { mutableStateListOf<String>() }
+    var dupConfirmCode by remember { mutableStateOf<String?>(null) }
+    var dupNextAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var activeStep by remember { mutableIntStateOf(0) }
     var addedCount by remember { mutableIntStateOf(0) }
     val curUri = photoUris.getOrNull(idx)
@@ -65,6 +69,10 @@ fun BatchPhotoSplitDialog(
 
     fun resetView() { zoom = 1f; pan = Offset.Zero }
     fun clearFields() { for (i in 0..5) values[i] = ""; activeStep = 0 }
+    fun isPendingDuplicate(raw: String): Boolean {
+        val k = raw.trim().uppercase()
+        return k.isNotEmpty() && (k in activePendingCodes || k in addedInBatch)
+    }
     fun buildNote(): String = buildList {
         if (values[1].isNotBlank()) add("VT: ${values[1].trim()}")
         if (values[2].isNotBlank()) add("Cont: ${values[2].trim()}")
@@ -72,10 +80,25 @@ fun BatchPhotoSplitDialog(
         if (values[4].isNotBlank()) add("NCC: ${values[4].trim()}")
         if (values[5].isNotBlank()) add(values[5].trim())
     }.joinToString(" | ")
-    fun commit() {
+    fun doCommit(after: () -> Unit) {
         val c = values[0].trim()
-        if (c.isNotEmpty()) { onAddItem(c, buildNote(), curUri); addedCount++ }
+        if (c.isNotEmpty()) {
+            onAddItem(c, buildNote(), curUri)
+            addedInBatch.add(c.uppercase())
+            addedCount++
+        }
         clearFields()
+        after()
+    }
+    fun tryCommit(after: () -> Unit = {}) {
+        val c = values[0].trim()
+        if (c.isEmpty()) { after(); return }
+        if (isPendingDuplicate(c)) {
+            dupConfirmCode = c
+            dupNextAction = after
+        } else {
+            doCommit(after)
+        }
     }
     fun runOcr() {
         val bmp = rawBmp ?: return
@@ -190,6 +213,12 @@ fun BatchPhotoSplitDialog(
                             modifier = Modifier.height(52.dp)
                         ) { Text(if (values[activeStep].isBlank()) "Bỏ qua ›" else "Tiếp ›", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                     }
+                    if (isPendingDuplicate(values[0])) {
+                        Text(
+                            "⚠ Mã [${values[0].trim()}] đang có trong danh sách chưa tìm thấy (cùng đợt).",
+                            fontSize = 11.5.sp, color = Color(0xFFE65100), fontWeight = FontWeight.Bold
+                        )
+                    }
                     val preview = buildList {
                         if (values[0].isNotBlank()) add("Mã: ${values[0].trim()}")
                         val n = buildNote()
@@ -199,11 +228,31 @@ fun BatchPhotoSplitDialog(
                         Text(preview, fontSize = 11.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { commit() }, enabled = values[0].trim().isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp)) { Text("+ Thêm mã nữa", fontSize = 12.sp) }
-                        Button(onClick = { commit(); if (idx < photoUris.lastIndex) { idx++; resetView(); ocrBoxes = emptyList() } else onDismiss() }, modifier = Modifier.weight(1.2f).height(44.dp)) { Text(if (idx < photoUris.lastIndex) "Xong → Ảnh sau" else "Xong & Hoàn tất", fontSize = 12.sp) }
+                        OutlinedButton(onClick = { tryCommit() }, enabled = values[0].trim().isNotEmpty(), modifier = Modifier.weight(1f).height(44.dp)) { Text("+ Thêm mã nữa", fontSize = 12.sp) }
+                        Button(onClick = { tryCommit { if (idx < photoUris.lastIndex) { idx++; resetView(); ocrBoxes = emptyList() } else onDismiss() } }, modifier = Modifier.weight(1.2f).height(44.dp)) { Text(if (idx < photoUris.lastIndex) "Xong → Ảnh sau" else "Xong & Hoàn tất", fontSize = 12.sp) }
                     }
                 }
             }
+        }
+        dupConfirmCode?.let { dup ->
+            AlertDialog(
+                onDismissRequest = { dupConfirmCode = null; dupNextAction = null },
+                title = { Text("Phát hiện mã trùng!", fontWeight = FontWeight.Bold, color = Color(0xFFE65100)) },
+                text = { Text("Mã [$dup] hiện đang nằm trong danh sách chưa tìm thấy (cùng đợt).\n\nBạn có chắc muốn thêm tiếp không?") },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val act = dupNextAction ?: {}
+                            dupConfirmCode = null; dupNextAction = null
+                            doCommit(act)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100), contentColor = Color.White)
+                    ) { Text("Vẫn thêm") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { dupConfirmCode = null; dupNextAction = null }) { Text("Hủy / Sửa lại") }
+                }
+            )
         }
     }
 }
