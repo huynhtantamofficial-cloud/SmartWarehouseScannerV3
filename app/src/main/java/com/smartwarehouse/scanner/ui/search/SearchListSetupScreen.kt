@@ -132,7 +132,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }; var showMatLib by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -184,6 +184,8 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 actions = {
                     IconButton(onClick = { pickMultiple.launch("image/*") }) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
                     IconButton(onClick = { showManualAdd = !showManualAdd }) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
+                    IconButton(onClick = { showMatLib = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Inventory2, "Thông tin liệu") }
+                    IconButton(onClick = { showMatLib = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Inventory2, "Thông tin liệu") }
                     IconButton(onClick = { showShip32 = true }) { Icon(Icons.Default.LocalShipping, "Gửi liệu 32") }
                     IconButton(onClick = { showExcelLookup = true }) { Icon(Icons.Default.TableChart, "Tra cứu Excel") }
                     IconButton(onClick = { showHistory = true }) { BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) { Icon(Icons.Default.History, "Lịch sử") } }
@@ -294,9 +296,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     val hasPhoto = item.photoUris.isNotEmpty()
                     Column(Modifier.fillMaxWidth().background(rowBg).border(0.5.dp, Color(0xFF9E9E9E))) {
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.width(38.dp), contentAlignment = Alignment.Center) { Checkbox(checked = item.found, onCheckedChange = { editingNoteCode = null; vm.toggleChecked(item.code) }, modifier = Modifier.size(32.dp)) }
+                            Box(Modifier.width(38.dp), contentAlignment = Alignment.Center) { Checkbox(checked = item.found, onCheckedChange = { checked -> editingNoteCode = null; vm.toggleChecked(item.code); if (checked) promptMatCode = item.code }, modifier = Modifier.size(32.dp)) }
                             Text("${idx + 1}", color = txtColor, fontSize = 12.sp, modifier = Modifier.width(32.dp))
-                            Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.weight(1f).clickable { confirmEditCode = item.code }.padding(end = 4.dp))
+                            Column(Modifier.weight(1f).padding(end = 4.dp)) { Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.clickable { confirmEditCode = item.code }); matMap[item.code.trim().uppercase()]?.let { mi -> val h = listOfNotNull(mi.description.ifBlank { null }, if (!mi.photoPath.isNullOrBlank()) "[Ảnh]" else null).joinToString(" "); if (h.isNotEmpty()) Text("ℹ $h", color = Color(0xFF1565C0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { promptMatCode = item.code }) } }
                             Column(Modifier.width(92.dp).padding(end = 6.dp)) {
                                 Text(if (item.found) "ĐÃ CÓ" else "Chưa thấy", color = if (item.found) Color(0xFF69F0AE) else Color(0xFFD32F2F), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                                 if (doneTime.isNotEmpty()) Text(doneTime, color = Color(0xFFB9F6CA), fontSize = 10.sp)
@@ -356,6 +358,8 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\"?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
     }
+    if (showMatLib) { MaterialInfoLibraryDialog(onChanged = { matVer++ }, onDismiss = { showMatLib = false }) }
+    promptMatCode?.let { mc -> EditMaterialInfoDialog(initialCode = mc, lockCode = true, dismissLabel = "Bỏ qua", onSaved = { matVer++; noticeMsg = "Đã lưu thông tin liệu [$mc]"; promptMatCode = null }, onDismiss = { promptMatCode = null }) }
     if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
     if (showExcelLookup) { ExcelLookupDialog(onAddCode = { c, n -> vm.addManualItem(ctx, c, n, null, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showInputBox = false }, onDismiss = { showExcelLookup = false }) }
     if (showHistory) {
