@@ -96,6 +96,21 @@ class SearchListSetupViewModel @Inject constructor(
     fun toggleChecked(code: String) = searchListRepo.toggleItemChecked(code)
     fun updateNote(code: String, note: String) = searchListRepo.updateItemNote(code, note)
     fun removeCode(code: String) { clearPhoto(code); searchListRepo.removeItem(code) }
+    fun renameCode(oldCode: String, newRaw: String, zId: String, zName: String, onDone: (String) -> Unit) {
+        val newCode = newRaw.trim()
+        if (newCode.isEmpty() || newCode == oldCode) return
+        val oldItem = session.value.items.firstOrNull { it.code == oldCode } ?: return
+        if (session.value.items.any { it.code.equals(newCode, ignoreCase = true) && it.code != oldCode }) { onDone("Mã "$newCode" đã tồn tại!"); return }
+        viewModelScope.launch {
+            val updated = oldItem.copy(code = newCode, photoUris = emptyList())
+            searchListRepo.removeItem(oldCode)
+            val ex = cartonRepo.findExistingMatchesForTargets(listOf(newCode))
+            searchListRepo.appendStructuredItems(listOf(updated), zId.ifBlank { "default" }, zName.ifBlank { "Kho chính" }, ex)
+            oldItem.photoUris.forEach { searchListRepo.addItemPhotoUri(newCode, it) }
+            if (oldItem.found && session.value.items.firstOrNull { it.code == newCode }?.found == false) searchListRepo.toggleItemChecked(newCode)
+            onDone("Đã sửa: $oldCode → $newCode")
+        }
+    }
     fun archiveNow() = searchListRepo.archiveCurrentSnapshot()
     fun deleteHistory(id: String) = searchListRepo.deleteHistoryEntry(id)
     fun clearAll() = searchListRepo.clearSession()
@@ -121,6 +136,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
+    var confirmEditCode by remember { mutableStateOf<String?>(null) }
+    var editingCodeTarget by remember { mutableStateOf<String?>(null) }
+    var editingCodeText by remember { mutableStateOf("") }
     var photoDialogCode by remember { mutableStateOf<String?>(null) }
     var pendingCamCode by remember { mutableStateOf<String?>(null) }
     var pendingCamUri by remember { mutableStateOf<Uri?>(null) }
@@ -278,7 +296,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.width(38.dp), contentAlignment = Alignment.Center) { Checkbox(checked = item.found, onCheckedChange = { editingNoteCode = null; vm.toggleChecked(item.code) }, modifier = Modifier.size(32.dp)) }
                             Text("${idx + 1}", color = txtColor, fontSize = 12.sp, modifier = Modifier.width(32.dp))
-                            Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.weight(1f).padding(end = 4.dp))
+                            Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.weight(1f).clickable { confirmEditCode = item.code }.padding(end = 4.dp))
                             Column(Modifier.width(92.dp).padding(end = 6.dp)) {
                                 Text(if (item.found) "ĐÃ CÓ" else "Chưa thấy", color = if (item.found) Color(0xFF69F0AE) else Color(0xFFD32F2F), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                                 if (doneTime.isNotEmpty()) Text(doneTime, color = Color(0xFFB9F6CA), fontSize = 10.sp)
@@ -328,6 +346,12 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     photoDialogCode?.let { code ->
         val path = session.items.firstOrNull { it.code == code }?.photoUris?.lastOrNull()
         SinglePhotoViewerDialog(code, path, { launchCamera(code) }, { pickOne.launch("image/*") }, { vm.clearPhoto(code) }, { photoDialogCode = null })
+    }
+    confirmEditCode?.let { target ->
+        AlertDialog(onDismissRequest = { confirmEditCode = null }, title = { Text("Sửa mã hàng?") }, text = { Text("Bạn có chắc muốn sửa mã "$target" không?") }, confirmButton = { Button(onClick = { editingCodeTarget = target; editingCodeText = target; confirmEditCode = null }) { Text("Sửa") } }, dismissButton = { TextButton(onClick = { confirmEditCode = null }) { Text("Hủy") } })
+    }
+    editingCodeTarget?.let { target ->
+        AlertDialog(onDismissRequest = { editingCodeTarget = null }, title = { Text("Chỉnh sửa mã hàng", fontSize = 16.sp, fontWeight = FontWeight.Bold) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(value = editingCodeText, onValueChange = { editingCodeText = it }, label = { Text("Mã hàng mới") }, singleLine = true, modifier = Modifier.fillMaxWidth()); if (editingCodeText.contains("To") || editingCodeText.contains("TO") || editingCodeText.contains("to")) { OutlinedButton(onClick = { editingCodeText = editingCodeText.replace("To", "T0").replace("TO", "T0").replace("to", "T0") }, modifier = Modifier.fillMaxWidth()) { Text("Sửa nhanh To/TO → T0", fontSize = 12.sp) } } } }, confirmButton = { Button(onClick = { vm.renameCode(target, editingCodeText, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()) { noticeMsg = it }; editingCodeTarget = null }, enabled = editingCodeText.trim().isNotEmpty()) { Text("Lưu") } }, dismissButton = { TextButton(onClick = { editingCodeTarget = null }) { Text("Hủy") } })
     }
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\"?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })

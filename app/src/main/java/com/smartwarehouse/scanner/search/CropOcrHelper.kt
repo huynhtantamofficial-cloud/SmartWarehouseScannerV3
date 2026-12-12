@@ -35,7 +35,10 @@ object CropOcrHelper {
                     b.lines.forEach { l ->
                         l.elements.forEach { e ->
                             val r = e.boundingBox ?: return@forEach
-                            val t = e.text.trim().replace(Regex("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$"), "")
+                            val t = e.text.trim()
+                                .replace(Regex("^[^A-Za-z0-9]+|[^A-Za-z0-9]+$"), "")
+                                .replace(Regex("(?<=\\d)[tT][oO](?=\\d)"), "T0")
+                                .replace(Regex("(?<=\\d)t$"), "T")
                             if (t.length >= 4) {
                                 out.add(OcrBox(t, (r.left + crop.offsetX) / fw, (r.top + crop.offsetY) / fh, (r.right + crop.offsetX) / fw, (r.bottom + crop.offsetY) / fh))
                             }
