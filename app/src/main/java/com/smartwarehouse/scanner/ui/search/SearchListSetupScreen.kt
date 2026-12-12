@@ -132,7 +132,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -184,6 +184,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 actions = {
                     IconButton(onClick = { pickMultiple.launch("image/*") }) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
                     IconButton(onClick = { showManualAdd = !showManualAdd }) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
+                    IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
                     IconButton(onClick = { showMatLib = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Inventory2, "Thông tin liệu") }
                     IconButton(onClick = { showShip32 = true }) { Icon(Icons.Default.LocalShipping, "Gửi liệu 32") }
                     IconButton(onClick = { showExcelLookup = true }) { Icon(Icons.Default.TableChart, "Tra cứu Excel") }
@@ -357,6 +358,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\"?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
     }
+    if (showBackup) { AppBackupDialog(onDismiss = { showBackup = false }) }
     if (showMatLib) { MaterialInfoLibraryDialog(onChanged = { matVer++ }, onDismiss = { showMatLib = false }) }
     promptMatCode?.let { mc -> EditMaterialInfoDialog(initialCode = mc, lockCode = true, dismissLabel = "Bỏ qua", onSaved = { matVer++; noticeMsg = "Đã lưu thông tin liệu [$mc]"; promptMatCode = null }, onDismiss = { promptMatCode = null }) }
     if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
