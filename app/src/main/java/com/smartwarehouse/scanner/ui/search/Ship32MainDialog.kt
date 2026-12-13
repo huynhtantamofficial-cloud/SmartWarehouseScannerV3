@@ -48,6 +48,8 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
     var openPalletId by remember { mutableStateOf<String?>(null) }
     var deletingPallet by remember { mutableStateOf<Ship32Pallet?>(null) }
     var showStorage by remember { mutableStateOf(false) }
+    var showAi by remember { mutableStateOf(AppAiMonitor.hasCrash(ctx)) }
+    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_Main") }
     var showExport by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -82,6 +84,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text("Gửi Liệu 32 (VSIP 2)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { showAi = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.BugReport, "Trợ lý AI", tint = if (AppAiMonitor.hasCrash(ctx)) Color(0xFFFF5252) else Color(0xFF69F0AE)) }
                     IconButton(onClick = { showStorage = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Storage, "Dọn bộ nhớ", tint = Color.White) }
                     IconButton(onClick = { showExport = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.FileDownload, "Xuất Excel", tint = Color.White) }
                     IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
@@ -222,6 +225,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             }
         )
     }
+    if (showAi) AiMonitorDialog(onDismiss = { showAi = false })
     if (showStorage) Ship32StorageDialog(onChanged = { pallets = Ship32Store.loadAll(ctx); notice = it }, onDismiss = { showStorage = false })
     if (showExport) {
         Ship32ExportDialog(

@@ -74,6 +74,8 @@ fun Ship32BatchOcrDialog(
     val pendingIds = remember { items.filter { it.code.isBlank() || it.qty.isBlank() }.map { it.id } }
     if (pendingIds.isEmpty()) { LaunchedEffect(Unit) { onDismiss() }; return }
     val scope = rememberCoroutineScope()
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val stepLabels = remember { listOf("1.Mã*", "2.Số lượng*", "3.Ghi chú") }
     val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs) *", "Ghi chú thêm") }
@@ -105,6 +107,7 @@ fun Ship32BatchOcrDialog(
         if (boxSize.width <= 0 || boxSize.height <= 0 || isScanning) return
         val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
         val cz = zoom; val cp = pan; val cw = boxSize.width.toFloat(); val ch = boxSize.height.toFloat()
+        val t0 = System.currentTimeMillis()
         isScanning = true
         scope.launch(Dispatchers.Default) {
             val prep = prepareCropForOcr(bmp, cw, ch, cz, cp) ?: run { withContext(Dispatchers.Main) { isScanning = false }; return@launch }
@@ -115,6 +118,7 @@ fun Ship32BatchOcrDialog(
                     val r = el.boundingBox ?: continue; val t = el.text.trim(); if (t.isEmpty()) continue
                     boxes += OcrBox(t, ((off.first + r.left / sc) / bw).coerceIn(0f, 1f), ((off.second + r.top / sc) / bh).coerceIn(0f, 1f), ((off.first + r.right / sc) / bw).coerceIn(0f, 1f), ((off.second + r.bottom / sc) / bh).coerceIn(0f, 1f))
                 }
+                AppAiMonitor.logSlowOcr(ctx, System.currentTimeMillis() - t0)
                 if (inBmp !== bmp) inBmp.recycle(); boxCache[targetId] = boxes
                 if (cur.id == targetId) { ocrBoxes = boxes; isScanning = false }
             }.addOnFailureListener { if (inBmp !== bmp) inBmp.recycle(); if (cur.id == targetId) isScanning = false }
