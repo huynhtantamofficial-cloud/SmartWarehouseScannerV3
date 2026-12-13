@@ -50,6 +50,7 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     var viewingItem by remember { mutableStateOf<MaterialInfoItem?>(null) }
     var showTgConfig by remember { mutableStateOf(false) }
     var estimatingBackup by remember { mutableStateOf(false) }
+    var showFullBackup by remember { mutableStateOf(false) }
     var backupEst by remember { mutableStateOf<BackupEstimate?>(null) }
     var backupProgress by remember { mutableStateOf<String?>(null) }
     var photoVer by remember { mutableIntStateOf(0) }
@@ -93,11 +94,7 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
                         Text("Đã lưu: ${items.size} mã • ${MaterialInfoStore.formatSize(storeBytes)}", color = Color(0xFFC8E6C9), fontSize = 11.5.sp)
                     }
                     IconButton(onClick = {
-                        estimatingBackup = true; backupEst = null
-                        scope.launch(Dispatchers.IO) {
-                            val est = MaterialInfoStore.estimateBackupSize(ctx)
-                            withContext(Dispatchers.Main) { estimatingBackup = false; backupEst = est }
-                        }
+                        showFullBackup = true
                     }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.CloudDownload, "Backup ZIP", tint = Color.White, modifier = Modifier.size(20.dp)) }
                     IconButton(onClick = { showTgConfig = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Settings, "Cài đặt", tint = Color.White, modifier = Modifier.size(20.dp)) }
                     Button(onClick = { editing = null to false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
@@ -174,6 +171,7 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+    if (showFullBackup) AppBackupDialog(onDismiss = { showFullBackup = false })
     if (estimatingBackup || backupProgress != null) {
         AlertDialog(
             onDismissRequest = {},
