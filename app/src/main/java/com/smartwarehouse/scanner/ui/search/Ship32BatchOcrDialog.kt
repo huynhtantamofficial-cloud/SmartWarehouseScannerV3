@@ -75,7 +75,7 @@ fun Ship32BatchOcrDialog(
     if (pendingIds.isEmpty()) { LaunchedEffect(Unit) { onDismiss() }; return }
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }
+    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }; LaunchedEffect(cur.id) { AppAiObserver.onStartItem(cur.id) }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val stepLabels = remember { listOf("1.Mã*", "2.Số lượng*", "3.Ghi chú") }
     val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs) *", "Ghi chú thêm") }
@@ -141,7 +141,7 @@ fun Ship32BatchOcrDialog(
                         }
                     }
                     cur.photoPath?.takeIf { it.isNotBlank() }?.let { pp ->
-                        IconButton(onClick = { scope.launch(Dispatchers.IO) { if (Ship32Store.rotateSavedPhoto90(pp)) withContext(Dispatchers.Main) { zoom = 1f; pan = Offset.Zero; boxCache.remove(cur.id); ocrBoxes = emptyList(); imgVer++; onPhotoModified() } } }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.RotateRight, "Xoay", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                        IconButton(onClick = { scope.launch(Dispatchers.IO) { if (Ship32Store.rotateSavedPhoto90(pp)) { AppAiObserver.onRotate(ctx); withContext(Dispatchers.Main) { zoom = 1f; pan = Offset.Zero; boxCache.remove(cur.id); ocrBoxes = emptyList(); imgVer++; onPhotoModified() } } } }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.RotateRight, "Xoay", tint = Color.White, modifier = Modifier.size(20.dp)) }
                         IconButton(onClick = { saveCurrent(); showStamp = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Edit, "Chèn chữ", tint = Color(0xFF69F0AE), modifier = Modifier.size(19.dp)) }
                     }
                     IconButton(onClick = { saveCurrent(); onDismiss() }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
@@ -189,7 +189,7 @@ fun Ship32BatchOcrDialog(
                 }
                 Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.66f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                        Button(onClick = { AppAiObserver.onRescan(ctx, cur.id); runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                             if (isScanning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Default.DocumentScanner, null, Modifier.size(17.dp))
                             Spacer(Modifier.width(6.dp)); Text(if (isScanning) "Đang quét..." else "Quét lại", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
@@ -201,7 +201,7 @@ fun Ship32BatchOcrDialog(
                         }
                     }
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = values[activeStep], onValueChange = { values[activeStep] = it; warnMsg = null }, label = { Text(fieldHints[activeStep]) }, singleLine = activeStep != 2, maxLines = if (activeStep == 2) 2 else 1, keyboardOptions = KeyboardOptions(keyboardType = if (activeStep == 1) KeyboardType.Number else KeyboardType.Text), trailingIcon = { if (values[activeStep].isNotEmpty()) IconButton(onClick = { values[activeStep] = "" }) { Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp)) } }, modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = values[activeStep], onValueChange = { values[activeStep] = it; warnMsg = null }, label = { Text(fieldHints[activeStep]) }, singleLine = activeStep != 2, maxLines = if (activeStep == 2) 2 else 1, keyboardOptions = KeyboardOptions(keyboardType = if (activeStep == 1) KeyboardType.Number else KeyboardType.Text), trailingIcon = { if (values[activeStep].isNotEmpty()) IconButton(onClick = { AppAiObserver.onClearField(ctx, cur.id); values[activeStep] = "" }) { Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp)) } }, modifier = Modifier.weight(1f))
                         FilledTonalButton(onClick = { activeStep = (activeStep + 1) % 3; warnMsg = null }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) { Text("Đổi ô ›", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
                     warnMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold) }
@@ -211,7 +211,7 @@ fun Ship32BatchOcrDialog(
                             when {
                                 !hasCode -> { activeStep = 0; warnMsg = "Thiếu Mã hàng!" }
                                 !hasQty -> { activeStep = 1; warnMsg = "Thiếu Số lượng!" }
-                                else -> { warnMsg = null; saveCurrent(); if (idx < pendingIds.lastIndex) idx++ else onDismiss() }
+                                else -> { warnMsg = null; AppAiObserver.onFinishItem(ctx, cur.id, values[1]); saveCurrent(); if (idx < pendingIds.lastIndex) idx++ else onDismiss() }
                             }
                         }, colors = ButtonDefaults.buttonColors(containerColor = if (canProceed) Color(0xFF1565C0) else Color(0xFF616161), contentColor = Color.White), modifier = Modifier.weight(1.3f).height(42.dp)) {
                             Text(when { !hasCode -> "Nhập Mã hàng *"; !hasQty -> "Nhập Số lượng *"; idx < pendingIds.lastIndex -> "Xong → Ảnh sau"; else -> "Lưu & Hoàn tất" }, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
