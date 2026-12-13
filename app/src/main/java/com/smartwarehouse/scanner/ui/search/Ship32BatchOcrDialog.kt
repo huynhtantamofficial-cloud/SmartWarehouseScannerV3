@@ -75,12 +75,13 @@ fun Ship32BatchOcrDialog(
     if (pendingIds.isEmpty()) { LaunchedEffect(Unit) { onDismiss() }; return }
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }; LaunchedEffect(cur.id) { AppAiObserver.onStartItem(cur.id) }
+    LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val stepLabels = remember { listOf("1.Mã*", "2.Số lượng*", "3.Ghi chú") }
     val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs) *", "Ghi chú thêm") }
     var idx by remember { mutableIntStateOf(initialIndex.coerceIn(0, pendingIds.lastIndex)) }
     val cur = items.firstOrNull { it.id == pendingIds[idx.coerceIn(0, pendingIds.lastIndex)] } ?: run { LaunchedEffect(idx) { onDismiss() }; return }
+    LaunchedEffect(cur.id) { AppAiObserver.onStartItem(cur.id) }
     val values = remember(cur.id) { mutableStateListOf(cur.code, cur.qty, cur.note) }
     var activeStep by remember(cur.id) { mutableIntStateOf(if (cur.code.isNotBlank() && cur.qty.isBlank()) 1 else 0) }
     var zoom by remember(cur.id) { mutableFloatStateOf(1f) }
