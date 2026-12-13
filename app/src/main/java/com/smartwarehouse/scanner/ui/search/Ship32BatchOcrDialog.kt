@@ -62,7 +62,7 @@ private fun prepareCropForOcr(bmp: Bitmap, boxW: Float, boxH: Float, zoom: Float
     if (cw < 16 || ch < 16) return null
     val crop = Bitmap.createBitmap(bmp, l, t, cw, ch)
     val mx = max(cw, ch); val sc = if (mx > 1280) 1280f / mx else 1f
-    val out = if (sc < 1f) Bitmap.createScaledBitmap(crop, (cw * sc).toInt().coerceAtLeast(1), (ch * sc).toInt().coerceAtLeast(1), true).also { crop.recycle() } else crop
+    val out = if (sc < 1f) Bitmap.createScaledBitmap(crop, (cw * sc).toInt().coerceAtLeast(1), (ch * sc).toInt().coerceAtLeast(1), true).also { if (crop !== bmp) crop.recycle() } else crop
     return Triple(out, sc, l to t)
 }
 
@@ -115,9 +115,9 @@ fun Ship32BatchOcrDialog(
                     val r = el.boundingBox ?: continue; val t = el.text.trim(); if (t.isEmpty()) continue
                     boxes += OcrBox(t, ((off.first + r.left / sc) / bw).coerceIn(0f, 1f), ((off.second + r.top / sc) / bh).coerceIn(0f, 1f), ((off.first + r.right / sc) / bw).coerceIn(0f, 1f), ((off.second + r.bottom / sc) / bh).coerceIn(0f, 1f))
                 }
-                inBmp.recycle(); boxCache[targetId] = boxes
+                if (inBmp !== bmp) inBmp.recycle(); boxCache[targetId] = boxes
                 if (cur.id == targetId) { ocrBoxes = boxes; isScanning = false }
-            }.addOnFailureListener { inBmp.recycle(); if (cur.id == targetId) isScanning = false }
+            }.addOnFailureListener { if (inBmp !== bmp) inBmp.recycle(); if (cur.id == targetId) isScanning = false }
         }
     }
     LaunchedEffect(cur.id, rawBmp, boxSize) {
@@ -164,7 +164,7 @@ fun Ship32BatchOcrDialog(
                     }, contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y)) {
                         when {
-                            imgBmp != null -> Image(bitmap = imgBmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            imgBmp != null && rawBmp?.isRecycled == false -> Image(bitmap = imgBmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                             !cur.photoPath.isNullOrBlank() -> CircularProgressIndicator(color = Color(0xFF00E676), modifier = Modifier.align(Alignment.Center))
                             else -> Text("Mục này không có ảnh", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
                         }
