@@ -1,5 +1,6 @@
 package com.smartwarehouse.scanner.ui.search
 
+import android.net.Uri
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
