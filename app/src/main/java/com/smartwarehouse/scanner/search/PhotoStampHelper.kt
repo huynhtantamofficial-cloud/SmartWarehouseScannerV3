@@ -8,6 +8,7 @@ import android.graphics.*
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
+import android.media.ExifInterface
 import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileOutputStream
@@ -17,6 +18,40 @@ object PhotoStampHelper {
     fun hasLocationPermission(ctx: Context): Boolean =
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    fun ensurePortrait(filePath: String): Boolean = runCatching {
+        val file = File(filePath)
+        if (!file.exists() || file.length() <= 0L) return false
+        val exifDeg = runCatching {
+            when (ExifInterface(filePath).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        }.getOrDefault(0f)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(filePath, bounds)
+        val rawW = bounds.outWidth
+        val rawH = bounds.outHeight
+        if (rawW <= 0 || rawH <= 0) return false
+        val effW = if (exifDeg == 90f || exifDeg == 270f) rawH else rawW
+        val effH = if (exifDeg == 90f || exifDeg == 270f) rawW else rawH
+        val totalDeg = (exifDeg + if (effW > effH) 90f else 0f) % 360f
+        if (totalDeg == 0f) return true
+        val src = BitmapFactory.decodeFile(filePath) ?: return false
+        val m = Matrix().apply { postRotate(totalDeg) }
+        val rot = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        if (rot !== src) src.recycle()
+        try {
+            val tmp = File(file.parentFile, "${file.name}.rot.tmp")
+            FileOutputStream(tmp).use { rot.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+        } finally {
+            rot.recycle()
+        }
+    }.getOrDefault(false)
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")

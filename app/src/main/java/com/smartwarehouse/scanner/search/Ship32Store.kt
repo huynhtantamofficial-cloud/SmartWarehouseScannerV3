@@ -84,6 +84,7 @@ object Ship32Store {
             out.outputStream().use { rotated.compress(Bitmap.CompressFormat.JPEG, 96, it) }
             rotated.recycle()
         }
+        PhotoStampHelper.ensurePortrait(out.absolutePath)
         out.absolutePath
     }
 

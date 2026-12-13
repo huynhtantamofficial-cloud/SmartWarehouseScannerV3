@@ -241,6 +241,7 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     }
 }
 
+
 @Composable
 fun EditMaterialInfoDialog(
     initialCode: String, lockCode: Boolean = false, existing: MaterialInfoItem? = null,
@@ -255,10 +256,20 @@ fun EditMaterialInfoDialog(
     var tempCaptured by remember { mutableStateOf<String?>(null) }
     var showCam by remember { mutableStateOf(false) }
     var previewPath by remember { mutableStateOf<String?>(null) }
+    var previewIsEdit by remember { mutableStateOf(false) }
     var stamping by remember { mutableStateOf(false) }
     var imgVer by remember { mutableIntStateOf(0) }
+    var locAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { showCam = true }
+    val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        locAction?.invoke(); locAction = null
+    }
+    fun withLocPerm(forceAsk: Boolean = false, action: () -> Unit) {
+        if ((forceAsk || TelegramConfig.isWatermarkEnabled(ctx)) && !PhotoStampHelper.hasLocationPermission(ctx)) {
+            locAction = action
+            locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+        } else action()
+    }
     fun applyPhoto(moved: String, lines: List<String>?, xf: Float, yf: Float, addedNote: String) {
         val clean = addedNote.trim()
         if (clean.isNotEmpty()) desc = if (desc.isBlank()) clean else "$desc\n$clean"
@@ -267,20 +278,50 @@ fun EditMaterialInfoDialog(
             scope.launch(Dispatchers.IO) {
                 PhotoStampHelper.stampPhoto(moved, lines, xf, yf)
                 withContext(Dispatchers.Main) {
-                    tempCaptured?.let { File(it).delete() }
+                    tempCaptured?.takeIf { it != moved }?.let { File(it).delete() }
                     tempCaptured = moved; photoPath = moved; imgVer++; stamping = false
                 }
             }
         } else {
-            tempCaptured?.let { File(it).delete() }
+            tempCaptured?.takeIf { it != moved }?.let { File(it).delete() }
             tempCaptured = moved; photoPath = moved; imgVer++
+        }
+    }
+    fun openStampEditor() {
+        val curPath = photoPath ?: return
+        val curLoaded = loaded
+        stamping = true
+        scope.launch(Dispatchers.IO) {
+            val src = if (curLoaded != null && curPath == curLoaded.photoPath && curLoaded.isThumbnailOnly && curLoaded.isSynced()) {
+                MaterialInfoStore.getOriginalPhotoForZoom(ctx, curLoaded).getOrNull() ?: File(curPath)
+            } else File(curPath)
+            val dst = if (src.exists() && src.length() > 0L) {
+                File(MaterialInfoStore.photoDir(ctx), "mi_edit_${System.currentTimeMillis()}_${(100..999).random()}.jpg").also {
+                    src.copyTo(it, overwrite = true)
+                    PhotoStampHelper.ensurePortrait(it.absolutePath)
+                }.absolutePath
+            } else null
+            withContext(Dispatchers.Main) {
+                stamping = false
+                if (dst != null) { previewIsEdit = true; previewPath = dst }
+            }
         }
     }
 
     val pickImg = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) scope.launch(Dispatchers.IO) {
-            val res = MaterialInfoStore.importFromUri(ctx, uri).getOrNull()
-            withContext(Dispatchers.Main) { if (res != null) { tempCaptured?.let { File(it).delete() }; tempCaptured = res; photoPath = res; imgVer++ } }
+        if (uri != null) {
+            stamping = true
+            scope.launch(Dispatchers.IO) {
+                val res = MaterialInfoStore.importFromUri(ctx, uri).getOrNull()
+                if (res != null) PhotoStampHelper.ensurePortrait(res)
+                withContext(Dispatchers.Main) {
+                    stamping = false
+                    if (res != null) {
+                        tempCaptured?.takeIf { it != res }?.let { File(it).delete() }
+                        tempCaptured = res; photoPath = res; imgVer++
+                    }
+                }
+            }
         }
     }
     val thumb = remember(photoPath, imgVer) { loadMatBmp(photoPath, 480) }
@@ -291,20 +332,25 @@ fun EditMaterialInfoDialog(
             OutlinedTextField(value = code, onValueChange = { if (!lockCode) code = it }, readOnly = lockCode, label = { Text("Mã hàng *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Mô tả thùng / số lượng") }, placeholder = { Text("VD: liệu IC - 5000 thùng to vừa", fontSize = 12.sp) }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = {
-                    if (TelegramConfig.isWatermarkEnabled(ctx) && !PhotoStampHelper.hasLocationPermission(ctx)) {
-                        locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
-                    } else showCam = true
-                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp thùng", fontSize = 11.5.sp) }
-                OutlinedButton(onClick = { pickImg.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Thư viện", fontSize = 11.5.sp) }
+                OutlinedButton(onClick = { withLocPerm { showCam = true } }, enabled = !stamping, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) {
+                    Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp thùng", fontSize = 11.5.sp)
+                }
+                OutlinedButton(onClick = { pickImg.launch("image/*") }, enabled = !stamping, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) {
+                    Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Thư viện", fontSize = 11.5.sp)
+                }
             }
             if (stamping) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Text("Đang đóng dấu lên ảnh...", fontSize = 12.sp)
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Text("Đang xử lý ảnh...", fontSize = 12.sp)
             }
             if (thumb != null) Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
                 Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                IconButton(onClick = { tempCaptured?.let { File(it).delete() }; tempCaptured = null; photoPath = null }, modifier = Modifier.align(Alignment.TopEnd).background(Color(0x88000000), RoundedCornerShape(6.dp)).size(30.dp)) {
-                    Icon(Icons.Default.Delete, "Xóa ảnh", tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                Row(Modifier.align(Alignment.TopEnd).padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    IconButton(onClick = { withLocPerm(forceAsk = true) { openStampEditor() } }, enabled = !stamping, modifier = Modifier.background(Color(0xCC1565C0), RoundedCornerShape(6.dp)).size(30.dp)) {
+                        Icon(Icons.Default.Edit, "Chèn ngày giờ & ghi chú", tint = Color.White, modifier = Modifier.size(17.dp))
+                    }
+                    IconButton(onClick = { tempCaptured?.let { File(it).delete() }; tempCaptured = null; photoPath = null }, enabled = !stamping, modifier = Modifier.background(Color(0x88000000), RoundedCornerShape(6.dp)).size(30.dp)) {
+                        Icon(Icons.Default.Delete, "Xóa ảnh", tint = Color(0xFFFF8A80), modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         } },
@@ -316,27 +362,38 @@ fun EditMaterialInfoDialog(
         dismissButton = { TextButton(onClick = { if (!stamping) { tempCaptured?.let { File(it).delete() }; onDismiss() } }) { Text(dismissLabel) } }
     )
     if (showCam) Ship32CameraDialog(title = "Chụp thùng: ${code.trim()}", singleShot = true, onPhotoCaptured = { raw ->
-        val m = MaterialInfoStore.movePhotoToStore(ctx, raw); showCam = false
-        val wm = TelegramConfig.isWatermarkEnabled(ctx); val ask = TelegramConfig.isAskNoteAfterCapture(ctx)
-        if (wm && ask) previewPath = m
-        else if (wm) scope.launch(Dispatchers.IO) {
-            val loc = PhotoStampHelper.getLocationLine(ctx)
-            val lines = PhotoStampHelper.buildLines(code, loc, desc)
-            withContext(Dispatchers.Main) { applyPhoto(m, lines, 0.03f, 0.78f, "") }
-        } else applyPhoto(m, null, 0f, 0f, "")
+        showCam = false; stamping = true
+        scope.launch(Dispatchers.IO) {
+            val m = MaterialInfoStore.movePhotoToStore(ctx, raw)
+            PhotoStampHelper.ensurePortrait(m)
+            val wm = TelegramConfig.isWatermarkEnabled(ctx); val ask = TelegramConfig.isAskNoteAfterCapture(ctx)
+            if (wm && ask) {
+                withContext(Dispatchers.Main) { stamping = false; previewIsEdit = false; previewPath = m }
+            } else if (wm) {
+                val loc = PhotoStampHelper.getLocationLine(ctx)
+                val lines = PhotoStampHelper.buildLines(code, loc, desc)
+                withContext(Dispatchers.Main) { stamping = false; applyPhoto(m, lines, 0.03f, 0.78f, "") }
+            } else {
+                withContext(Dispatchers.Main) { stamping = false; applyPhoto(m, null, 0f, 0f, "") }
+            }
+        }
     }, onDismiss = { showCam = false })
     previewPath?.let { p ->
         PhotoStampPreviewDialog(
             path = p, code = code, initialNote = "",
+            skipLabel = if (previewIsEdit) "Hủy" else "Bỏ chữ",
             onConfirm = { lines, xf, yf, note -> previewPath = null; applyPhoto(p, lines, xf, yf, note) },
-            onSkipStamp = { note -> previewPath = null; applyPhoto(p, null, 0f, 0f, note) }
+            onSkipStamp = { note ->
+                previewPath = null
+                if (previewIsEdit) File(p).delete() else applyPhoto(p, null, 0f, 0f, note)
+            }
         )
     }
 }
 
 @Composable
-private fun PhotoStampPreviewDialog(
-    path: String, code: String, initialNote: String,
+fun PhotoStampPreviewDialog(
+    path: String, code: String, initialNote: String = "", skipLabel: String = "Bỏ chữ",
     onConfirm: (List<String>, Float, Float, String) -> Unit, onSkipStamp: (String) -> Unit
 ) {
     val ctx = LocalContext.current
@@ -352,12 +409,15 @@ private fun PhotoStampPreviewDialog(
     LaunchedEffect(path) { loc = withContext(Dispatchers.IO) { PhotoStampHelper.getLocationLine(ctx) } }
     val lines = remember(code, loc, note, timeMs) { PhotoStampHelper.buildLines(code, loc, note, timeMs) }
 
-    Dialog(onDismissRequest = { onSkipStamp("") }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false)
+    ) {
         Surface(Modifier.fillMaxSize(), color = Color.Black) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text("Kéo khối chữ đến vị trí mong muốn", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    TextButton(onClick = { onSkipStamp(note) }) { Text("Bỏ chữ", color = Color(0xFFFFD54F)) }
+                    TextButton(onClick = { onSkipStamp(note) }) { Text(skipLabel, color = Color(0xFFFFD54F), fontWeight = FontWeight.Bold) }
                 }
                 Box(Modifier.fillMaxWidth().weight(1f).onSizeChanged { boxSize = it }, contentAlignment = Alignment.Center) {
                     if (bmp != null) {
