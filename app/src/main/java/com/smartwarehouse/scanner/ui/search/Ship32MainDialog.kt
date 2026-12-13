@@ -49,6 +49,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
     var deletingPallet by remember { mutableStateOf<Ship32Pallet?>(null) }
     var showStorage by remember { mutableStateOf(false) }
     var showAi by remember { mutableStateOf(AppAiMonitor.hasCrash(ctx)) }
+    var showAiAsk by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_Main") }
     var showExport by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -84,6 +85,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text("Gửi Liệu 32 (VSIP 2)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, modifier = Modifier.weight(1f))
+                    MasterCatalog.getPending(ctx).size.let { pCnt -> Surface(onClick = { showAiAsk = true }, shape = RoundedCornerShape(50), color = if (pCnt > 0) Color(0xFFFF6F00) else Color(0xFF2E7D32)) { Text(if (pCnt > 0) "AI ($pCnt)" else "AI ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) } }
                     IconButton(onClick = { showAi = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.BugReport, "Trợ lý AI", tint = if (AppAiMonitor.hasCrash(ctx)) Color(0xFFFF5252) else Color(0xFF69F0AE)) }
                     IconButton(onClick = { showStorage = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Storage, "Dọn bộ nhớ", tint = Color.White) }
                     IconButton(onClick = { showExport = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.FileDownload, "Xuất Excel", tint = Color.White) }
@@ -225,6 +227,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             }
         )
     }
+    if (showAiAsk) AiConfirmDialog(onDismiss = { showAiAsk = false })
     if (showAi) AiMonitorDialog(onDismiss = { showAi = false })
     if (showStorage) Ship32StorageDialog(onChanged = { pallets = Ship32Store.loadAll(ctx); notice = it }, onDismiss = { showStorage = false })
     if (showExport) {
