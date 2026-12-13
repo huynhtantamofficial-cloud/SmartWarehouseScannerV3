@@ -338,16 +338,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1.3f).height(38.dp)
                         ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(pallet.items.count { it.code.isBlank() || it.qty.isBlank() }.let { r -> if (r > 0) "OCR ($r chưa xong)" else "OCR: Xong ✓" }, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                        OutlinedButton(
-                            onClick = {
-                                val f = buildPalletXlsx()
-                                if (f == null) msg = "Chưa có mã hàng / SL để xuất Excel"
-                                else Ship32ShareHelper.shareSingleFile(ctx, f).onSuccess { msg = "Đang gửi file Excel" }.onFailure { msg = it.message }
-                            },
-                            enabled = pallet.items.isNotEmpty(),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                            modifier = Modifier.weight(0.9f).height(38.dp)
-                          } OutlinedButton(
+                          OutlinedButton(
                               onClick = {
                                   val f = buildPalletXlsx()
                                   if (f == null) msg = "Chưa có mã hàng / SL để xuất Excel"
@@ -357,19 +348,18 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                               contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                               modifier = Modifier.weight(0.95f).height(38.dp)
                           ) { Icon(Icons.Default.Description, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Gửi Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
-                    }
-                    Button(
-                        onClick = {
-                            val xlsx = buildPalletXlsx()
+                      }
+                      Button(
+                          onClick = {
+                              val xlsx = buildPalletXlsx()
                               Ship32ShareHelper.sharePhotos(ctx, itemPhotos)
                                   .onSuccess { msg = "Đang gửi $it ảnh (album Zalo)" }
-                                .onFailure { msg = it.message }
-                        },
-                        enabled = itemPhotos.isNotEmpty(),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
-                        modifier = Modifier.fillMaxWidth().height(40.dp)
-                          Text("Chỉ gửi ảnh Zalo (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
-                        if (pallet.items.isEmpty()) {
+                                  .onFailure { msg = it.message }
+                          },
+                          enabled = itemPhotos.isNotEmpty(),
+                          colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
+                          modifier = Modifier.fillMaxWidth().height(40.dp)
+                      ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Chỉ gửi ảnh Zalo (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
                             Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ảnh hàng hóa / tem nào.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         } else {
                             LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
