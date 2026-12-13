@@ -147,7 +147,7 @@ fun Ship32BatchOcrDialog(
                     }
                     IconButton(onClick = { saveCurrent(); onDismiss() }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
-                Box(Modifier.fillMaxWidth().weight(if (imeOpen) 0.34f else 0.56f).background(Color.Black).clipToBounds().onSizeChanged { boxSize = it }
+                Box(Modifier.fillMaxWidth().weight(if (imeOpen) 0.48f else 0.56f).background(Color.Black).clipToBounds().onSizeChanged { boxSize = it }
                     .pointerInput(cur.id) {
                         detectTransformGestures { _, pc, zc, _ ->
                             val nz = (zoom * zc).coerceIn(1f, 5f); val mx = (nz - 1f) * boxSize.width * 0.6f; val my = (nz - 1f) * boxSize.height * 0.6f
@@ -188,7 +188,7 @@ fun Ship32BatchOcrDialog(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.66f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.52f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = if (imeOpen) 2.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(if (imeOpen) 3.dp else 7.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { AppAiObserver.onRescan(ctx, cur.id); runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
                             if (isScanning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Default.DocumentScanner, null, Modifier.size(17.dp))
@@ -197,6 +197,15 @@ fun Ship32BatchOcrDialog(
                         Text("Đang nhập: ${fieldHints[activeStep]}", color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                     }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                          listOf("Liệu bù", "Tờ BOM", "Dụng cụ - VPP").forEach { tag ->
+                              AssistChip(onClick = {
+                                  if (values[2].isBlank()) values[2] = tag else if (!values[2].contains(tag)) values[2] = "${values[2].trim()} • $tag"
+                                  if (activeStep == 0 && values[0].isBlank()) values[0] = if (tag == "Tờ BOM") "BOM" else if (tag == "Dụng cụ - VPP") "VPP" else values[0]
+                                  warnMsg = null
+                              }, label = { Text(tag, fontSize = 10.5.sp, maxLines = 1) })
+                          }
+                      }
+                      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         stepLabels.forEachIndexed { sIdx, label ->
                             FilterChip(selected = activeStep == sIdx, onClick = { activeStep = sIdx; warnMsg = null }, label = { Text(if (values[sIdx].isNotBlank()) "$label ✓" else label, fontSize = 11.5.sp, maxLines = 1) }, modifier = Modifier.weight(1f))
                         }

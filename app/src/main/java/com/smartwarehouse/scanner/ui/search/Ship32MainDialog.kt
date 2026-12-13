@@ -347,19 +347,28 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                             enabled = pallet.items.isNotEmpty(),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(0.9f).height(38.dp)
-                        ) { Icon(Icons.Default.Description, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                          } OutlinedButton(
+                              onClick = {
+                                  val f = buildPalletXlsx()
+                                  if (f == null) msg = "Chưa có mã hàng / SL để xuất Excel"
+                                  else Ship32ShareHelper.shareSingleFile(ctx, f).onSuccess { msg = "Đang gửi file Excel riêng" }.onFailure { msg = it.message }
+                              },
+                              enabled = pallet.items.isNotEmpty(),
+                              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                              modifier = Modifier.weight(0.95f).height(38.dp)
+                          ) { Icon(Icons.Default.Description, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Gửi Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                     }
                     Button(
                         onClick = {
                             val xlsx = buildPalletXlsx()
-                            Ship32ShareHelper.sharePhotosWithExcel(ctx, itemPhotos, xlsx)
-                                .onSuccess { msg = if (xlsx != null) "Đang gửi ${itemPhotos.size} ảnh + file Excel" else "Đang gửi $it ảnh hàng & tem" }
+                              Ship32ShareHelper.sharePhotos(ctx, itemPhotos)
+                                  .onSuccess { msg = "Đang gửi $it ảnh (album Zalo)" }
                                 .onFailure { msg = it.message }
                         },
                         enabled = itemPhotos.isNotEmpty(),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
                         modifier = Modifier.fillMaxWidth().height(40.dp)
-                    ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi ảnh + Excel (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
+                          Text("Chỉ gửi ảnh Zalo (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
                         if (pallet.items.isEmpty()) {
                             Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ảnh hàng hóa / tem nào.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         } else {
