@@ -46,8 +46,8 @@ object CropOcrHelper {
                     }
                 }
                 onResult(out)
-                crop.bitmap.recycle()
+                
             }
-            .addOnFailureListener { onResult(emptyList()); crop.bitmap.recycle() }
+            .addOnFailureListener { onResult(emptyList());  }
     }
 }

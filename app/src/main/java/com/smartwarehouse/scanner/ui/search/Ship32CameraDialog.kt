@@ -44,7 +44,7 @@ private fun saveNativePhoto(ctx: android.content.Context, tmp: File, forcePortra
         val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: error("Lỗi giải mã ảnh")
         val m = Matrix().apply { postRotate(totalDeg.toFloat()) }
         val rot = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
-        src.recycle()
+        if (rot !== src) src.recycle()
         out.outputStream().use { rot.compress(Bitmap.CompressFormat.JPEG, 96, it) }
         rot.recycle()
     }
