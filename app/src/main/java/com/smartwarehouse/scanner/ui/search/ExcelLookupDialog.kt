@@ -63,6 +63,17 @@ fun ExcelLookupDialog(onAddCode: (code: String, note: String) -> Unit, onDismiss
                         Text("Tra Cứu Excel", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         cache?.let { Text("${it.fileName} (${curSheet?.rows?.size ?: 0} dòng)", color = Color(0xFFC8E6C9), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     }
+                    cache?.let { c ->
+                        IconButton(onClick = {
+                            loading = true; status = "Đang xuất lại file Excel..."
+                            scope.launch {
+                                val res = withContext(Dispatchers.IO) { ExcelCacheExporter.export(ctx, c) }
+                                loading = false
+                                res.onSuccess { f -> Ship32ShareHelper.shareSingleFile(ctx, f).onSuccess { status = "Đã xuất: ${f.name}" }.onFailure { status = "Lỗi gửi: ${it.message}" } }
+                                    .onFailure { status = "Lỗi xuất: ${it.message}" }
+                            }
+                        }, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.FileDownload, "Xuất file", tint = Color(0xFF69F0AE)) }
+                    }
                     Button(onClick = { pickXlsx.launch(arrayOf("*/*")) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(32.dp)) {
                         Icon(Icons.Default.UploadFile, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp))
                         Text(if (cache == null) "Chọn file" else "Đổi file", fontSize = 11.sp)
