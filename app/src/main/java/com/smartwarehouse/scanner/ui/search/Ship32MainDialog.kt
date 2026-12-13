@@ -117,17 +117,17 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
                             Spacer(Modifier.width(4.dp))
                             Text("Chụp OCR hàng loạt", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
-                        OutlinedButton(
-                            onClick = { pickBatchOcr.launch("image/*") },
-                            enabled = !batchLoading,
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (batchLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
-                            else Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(if (batchLoading) "Đang xoay dọc..." else "Nhập ảnh OCR", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                        }
+                          OutlinedButton(
+                              onClick = {
+                                  val f = buildPalletXlsx()
+                                  if (f == null) msg = "Chưa có mã hàng / SL để xuất Excel"
+                                  else Ship32ShareHelper.shareSingleFile(ctx, f).onSuccess { msg = "Đang gửi file Excel riêng" }.onFailure { msg = it.message }
+                              },
+                              enabled = pallet.items.isNotEmpty(),
+                              contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                              modifier = Modifier.weight(0.95f).height(38.dp)
+                          ) { Icon(Icons.Default.Description, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Gửi Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                      }
                     }
                     notice?.let { Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
                     OutlinedTextField(
