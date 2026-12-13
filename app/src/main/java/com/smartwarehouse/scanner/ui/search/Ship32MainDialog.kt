@@ -50,6 +50,27 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
     var showStorage by remember { mutableStateOf(false) }
     var showExport by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var showBatchCam by remember { mutableStateOf(false) }
+    var batchCaptured by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchOcrPaths by remember { mutableStateOf<List<String>>(emptyList()) }
+    var batchPalletId by remember { mutableStateOf<String?>(null) }
+    var batchLoading by remember { mutableStateOf(false) }
+    val pickBatchOcr = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
+        if (uris.isNotEmpty()) {
+            batchLoading = true
+            scope.launch(Dispatchers.IO) {
+                val saved = uris.mapNotNull { u ->
+                    Ship32Store.saveOriginalUri(ctx, u).getOrNull()?.also { PhotoStampHelper.ensurePortrait(it) }
+                }
+                withContext(Dispatchers.Main) {
+                    batchLoading = false
+                    if (saved.isNotEmpty()) { batchPalletId = null; batchOcrPaths = saved }
+                    else notice = "Không đọc được ảnh đã chọn"
+                }
+            }
+        }
+    }
 
     val todayKey = remember { ship32Fmt(System.currentTimeMillis(), "yyyy-MM-dd") }
     val todaySent = pallets.count { it.dateKey == todayKey && it.status == PalletStatus.SENT }
@@ -77,6 +98,30 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) { Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Tạo Pallet", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { batchCaptured = emptyList(); showBatchCam = true },
+                            enabled = !batchLoading,
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B), contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Chụp OCR hàng loạt", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { pickBatchOcr.launch("image/*") },
+                            enabled = !batchLoading,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            if (batchLoading) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                            else Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(if (batchLoading) "Đang xoay dọc..." else "Nhập ảnh OCR", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
                     notice?.let { Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
@@ -128,6 +173,55 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             dismissButton = { TextButton(onClick = { deletingPallet = null }) { Text("Hủy") } }
         )
     }
+    if (showBatchCam) {
+        Ship32CameraDialog(
+            title = "Chụp tem hàng loạt (${batchCaptured.size} ảnh)",
+            singleShot = false,
+            onPhotoCaptured = { raw ->
+                scope.launch(Dispatchers.IO) {
+                    PhotoStampHelper.ensurePortrait(raw)
+                    withContext(Dispatchers.Main) { batchCaptured = batchCaptured + raw }
+                }
+            },
+            onDismiss = {
+                showBatchCam = false
+                if (batchCaptured.isNotEmpty()) {
+                    batchPalletId = null
+                    batchOcrPaths = batchCaptured
+                    batchCaptured = emptyList()
+                }
+            }
+        )
+    }
+    if (batchOcrPaths.isNotEmpty()) {
+        val activeCodes = remember(pallets, batchPalletId) {
+            val cur = batchPalletId?.let { id -> pallets.firstOrNull { it.id == id } }
+                ?: pallets.firstOrNull { it.dateKey == todayKey && it.status == PalletStatus.DRAFT }
+            cur?.items?.map { it.code.trim().uppercase() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+        }
+        BatchPhotoSplitDialog(
+            photoUris = remember(batchOcrPaths) { batchOcrPaths.map { Uri.fromFile(File(it)) } },
+            activePendingCodes = activeCodes,
+            onAddItem = { code, note, uri ->
+                val savedPath = uri?.path?.takeIf { File(it).exists() }
+                val qtyMatch = Regex("(?:SL|sl|QTY|qty|PCS|pcs)[: \\s]*([0-9]+)").find(note)?.groupValues?.get(1)
+                    ?: note.trim().takeIf { it.matches(Regex("^[0-9]+$")) }
+                    ?: ""
+                val newItem = Ship32Item(code = code.trim(), qty = qtyMatch, note = note.trim(), photoPath = savedPath)
+                val all = Ship32Store.loadAll(ctx)
+                val base = batchPalletId?.let { id -> all.firstOrNull { it.id == id } }
+                    ?: all.firstOrNull { it.dateKey == todayKey && it.status == PalletStatus.DRAFT }
+                    ?: Ship32Store.createNewPallet(ctx)
+                batchPalletId = base.id
+                pallets = Ship32Store.updatePallet(ctx, base.copy(items = base.items + newItem))
+            },
+            onDismiss = {
+                batchOcrPaths = emptyList()
+                pallets = Ship32Store.loadAll(ctx)
+                batchPalletId?.let { openPalletId = it }
+            }
+        )
+    }
     if (showStorage) Ship32StorageDialog(onChanged = { pallets = Ship32Store.loadAll(ctx); notice = it }, onDismiss = { showStorage = false })
     if (showExport) {
         Ship32ExportDialog(
@@ -150,6 +244,13 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
     var viewerState by remember { mutableStateOf<Pair<Boolean, Int>?>(null) }
     var photoVer by remember { mutableIntStateOf(0) }
     var msg by remember { mutableStateOf<String?>(null) }
+    var ocrStartIdx by remember { mutableStateOf<Int?>(null) }
+    var stampTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    fun buildPalletXlsx(): File? {
+        val rows = pallet.items.filter { it.code.isNotBlank() || it.qty.isNotBlank() }.map { it.code to it.qty }
+        if (rows.isEmpty()) return null
+        return Ship32SimpleXlsx.export(ctx, "Gui32_Pallet${pallet.palletNumber}_${pallet.dateKey}.xlsx", rows).getOrNull()
+    }
 
     val pickTemGallery = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents()) { uris ->
         if (uris.isNotEmpty()) {
@@ -222,12 +323,36 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                             OutlinedButton(onClick = { pickTemGallery.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)) { Text("+ Thư viện", fontSize = 11.5.sp) }
                             OutlinedButton(onClick = { isNewManual = true; editingItem = Ship32Item() }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)) { Text("+ Mã tay", fontSize = 11.5.sp) }
                         }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
-                            onClick = { Ship32ShareHelper.sharePhotos(ctx, itemPhotos).onSuccess { msg = "Đang gửi $it ảnh hàng & tem" }.onFailure { msg = it.message } },
-                            enabled = itemPhotos.isNotEmpty(),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
-                            modifier = Modifier.fillMaxWidth().height(40.dp)
-                        ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi ảnh Hàng & Tem (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
+                            onClick = { ocrStartIdx = 0 },
+                            enabled = pallet.items.isNotEmpty(),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B), contentColor = Color.White),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(1.3f).height(38.dp)
+                        ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("OCR 2 màn hình", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        OutlinedButton(
+                            onClick = {
+                                val f = buildPalletXlsx()
+                                if (f == null) msg = "Chưa có mã hàng / SL để xuất Excel"
+                                else Ship32ShareHelper.shareSingleFile(ctx, f).onSuccess { msg = "Đang gửi file Excel" }.onFailure { msg = it.message }
+                            },
+                            enabled = pallet.items.isNotEmpty(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            modifier = Modifier.weight(0.9f).height(38.dp)
+                        ) { Icon(Icons.Default.Description, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Excel", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                    }
+                    Button(
+                        onClick = {
+                            val xlsx = buildPalletXlsx()
+                            Ship32ShareHelper.sharePhotosWithExcel(ctx, itemPhotos, xlsx)
+                                .onSuccess { msg = if (xlsx != null) "Đang gửi ${itemPhotos.size} ảnh + file Excel" else "Đang gửi $it ảnh hàng & tem" }
+                                .onFailure { msg = it.message }
+                        },
+                        enabled = itemPhotos.isNotEmpty(),
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0068FF), contentColor = Color.White),
+                        modifier = Modifier.fillMaxWidth().height(40.dp)
+                    ) { Icon(Icons.Default.Share, null, Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text("Gửi ảnh + Excel (${itemPhotos.size})", fontWeight = FontWeight.Bold, fontSize = 12.5.sp) }
                         if (pallet.items.isEmpty()) {
                             Box(Modifier.fillMaxSize(), Alignment.Center) { Text("Chưa có ảnh hàng hóa / tem nào.", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         } else {
@@ -240,6 +365,12 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                                             Box(Modifier.size(62.dp).clip(RoundedCornerShape(6.dp)).background(Color.DarkGray).clickable(enabled = pIdx >= 0) { viewerState = false to pIdx }, contentAlignment = Alignment.Center) {
                                                 if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                                 else Icon(Icons.Default.ImageNotSupported, null, tint = Color.LightGray, modifier = Modifier.size(22.dp))
+                                            if (pIdx >= 0 && !it.photoPath.isNullOrBlank()) {
+                                                Box(Modifier.align(Alignment.TopEnd).background(Color(0xCC1565C0), RoundedCornerShape(bottomStart = 6.dp)).clickable {
+                                                    val lbl = if (it.qty.isNotBlank()) "${it.code.trim()} • SL: ${it.qty.trim()}" else it.code.trim()
+                                                    stampTarget = it.photoPath to lbl
+                                                }.padding(3.dp)) { Icon(Icons.Default.Edit, "Chèn chữ", tint = Color.White, modifier = Modifier.size(13.dp)) }
+                                            }
                                             }
                                             Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface)
@@ -285,6 +416,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                                             val thumb = remember(path, photoVer) { loadScaledBmp(path, 540) }
                                             Box(Modifier.weight(1f).aspectRatio(1f).clip(RoundedCornerShape(10.dp)).background(Color.Black).clickable { viewerState = true to idx }, contentAlignment = Alignment.Center) {
                                                 if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            IconButton(onClick = { stampTarget = path to "Pallet #${pallet.palletNumber}" }, modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color(0xCC1565C0), RoundedCornerShape(6.dp)).size(30.dp)) { Icon(Icons.Default.Edit, "Chèn chữ", tint = Color.White, modifier = Modifier.size(17.dp)) }
                                             }
                                         }
                                         if (rowPaths.size == 1) Spacer(Modifier.weight(1f))
@@ -333,6 +465,29 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                 onUpdate(updated)
             },
             onDismiss = { viewerState = null }
+        )
+    }
+    ocrStartIdx?.let { start ->
+        Ship32BatchOcrDialog(
+            items = pallet.items,
+            initialIndex = start,
+            onUpdateItem = { upd -> onUpdate(pallet.copy(items = pallet.items.map { if (it.id == upd.id) upd else it })) },
+            onPhotoModified = { photoVer++ },
+            onDismiss = { ocrStartIdx = null }
+        )
+    }
+    stampTarget?.let { (path, label) ->
+        PhotoStampPreviewDialog(
+            path = path, code = label, initialNote = "", skipLabel = "Hủy",
+            onConfirm = { stLines, xf, yf, _ ->
+                stampTarget = null
+                scope.launch(Dispatchers.IO) {
+                    PhotoStampHelper.ensurePortrait(path)
+                    PhotoStampHelper.stampPhoto(path, stLines, xf, yf)
+                    withContext(Dispatchers.Main) { photoVer++; msg = "Đã chèn thông tin lên ảnh" }
+                }
+            },
+            onSkipStamp = { stampTarget = null }
         )
     }
 }
