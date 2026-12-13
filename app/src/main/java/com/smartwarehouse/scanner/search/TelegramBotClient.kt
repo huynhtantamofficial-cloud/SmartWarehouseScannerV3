@@ -63,8 +63,7 @@ object TelegramBotClient {
             error(json.optString("description", "Telegram lỗi HTTP $code"))
         }
         val resultObj = json.optJSONObject("result")
-        val docObj = resultObj?.optJSONObject("document")
-        val fileId = docObj?.optString("file_id").orEmpty()
+        val fileId = resultObj?.optJSONObject("document")?.optString("file_id").orEmpty()
         require(fileId.isNotEmpty()) { "Không nhận được file_id từ Telegram" }
         val msgId = if (resultObj?.has("message_id") == true) resultObj.optLong("message_id") else null
         TelegramUploadResult(fileId = fileId, messageId = msgId)
@@ -118,17 +117,19 @@ object TelegramBotClient {
             if (tmpFile.exists()) tmpFile.delete()
         }
     }
-}
 
     fun deleteMessage(botToken: String, chatId: String, messageId: Long): Result<Boolean> = runCatching {
         val token = botToken.trim()
         val cid = URLEncoder.encode(chatId.trim(), "UTF-8")
         require(token.isNotEmpty() && cid.isNotEmpty()) { "Thiếu Bot Token hoặc Chat ID" }
         val conn = (URL("https://api.telegram.org/bot$token/deleteMessage?chat_id=$cid&message_id=$messageId").openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"; connectTimeout = 15000; readTimeout = 20000
+            requestMethod = "POST"
+            connectTimeout = 15000
+            readTimeout = 20000
         }
         val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
         conn.disconnect()
         JSONObject(body).optBoolean("ok", false)
     }
@@ -137,10 +138,12 @@ object TelegramBotClient {
         val token = botToken.trim()
         val enc = URLEncoder.encode(fileId.trim(), "UTF-8")
         val conn = (URL("https://api.telegram.org/bot$token/getFile?file_id=$enc").openConnection() as HttpURLConnection).apply {
-            connectTimeout = 15000; readTimeout = 20000
+            connectTimeout = 15000
+            readTimeout = 20000
         }
         val code = conn.responseCode
-        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.use { it.readText() }.orEmpty()
         conn.disconnect()
         val json = JSONObject(body)
         if (!json.optBoolean("ok", false)) error(json.optString("description", "getFile lỗi HTTP $code"))
