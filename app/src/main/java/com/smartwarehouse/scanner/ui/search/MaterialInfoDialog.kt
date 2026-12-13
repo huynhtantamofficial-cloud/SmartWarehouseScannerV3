@@ -1,5 +1,6 @@
 package com.smartwarehouse.scanner.ui.search
 
+import android.Manifest
 import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,7 +42,6 @@ private fun loadMatBmp(path: String?, maxDim: Int): ImageBitmap? {
 @Composable
 fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(MaterialInfoStore.loadAll(ctx)) }
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Pair<MaterialInfoItem?, Boolean>?>(null) }
@@ -50,13 +50,20 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     var showTgConfig by remember { mutableStateOf(false) }
     var photoVer by remember { mutableIntStateOf(0) }
     var storageTick by remember { mutableIntStateOf(0) }
-    var isSyncing by remember { mutableStateOf(false) }
-    var syncStatus by remember { mutableStateOf<String?>(null) }
+    var localMsg by remember { mutableStateOf<String?>(null) }
+    val syncState by TelegramSyncManager.state.collectAsState()
+
+    LaunchedEffect(syncState.version) {
+        if (syncState.version > 0) {
+            items = MaterialInfoStore.loadAll(ctx); storageTick++; photoVer++; localMsg = null; onChanged()
+        }
+    }
 
     val (storeCount, storeBytes) = remember(items, storageTick) { MaterialInfoStore.storageSummary(ctx) }
     val cacheBytes = remember(storageTick) { TelegramImageHelper.calcDirBytes(TelegramImageHelper.zoomCacheDir(ctx)) }
     val pendingCount = remember(items) { items.count { it.needsSync() } }
     val filtered = remember(items, query) { items.filter { it.matchesQuery(query) } }
+    val statusText = localMsg ?: syncState.status
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
@@ -76,32 +83,21 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
                     Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Ảnh máy: $storeCount file (${TelegramImageHelper.formatBytes(storeBytes)}) • Cache: ${TelegramImageHelper.formatBytes(cacheBytes)}", fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
-                            if (!syncStatus.isNullOrBlank()) Text(syncStatus!!, fontSize = 11.sp, color = Color(0xFF0D47A1))
+                            if (!statusText.isNullOrBlank()) Text(statusText, fontSize = 11.sp, color = Color(0xFF0D47A1))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
-                                    onClick = {
-                                        isSyncing = true; syncStatus = "Đang chuẩn bị..."
-                                        scope.launch(Dispatchers.IO) {
-                                            val (ok, fail) = MaterialInfoStore.syncAllPending(ctx) { d, t, c -> scope.launch(Dispatchers.Main) { syncStatus = "Đẩy ($d/$t):$c..." } }
-                                            val reloaded = MaterialInfoStore.loadAll(ctx)
-                                            withContext(Dispatchers.Main) {
-                                                items = reloaded; storageTick++; photoVer++; isSyncing = false
-                                                syncStatus = "Xong: $ok OK" + if (fail > 0) ", $fail lỗi" else ""
-                                                onChanged()
-                                            }
-                                        }
-                                    },
-                                    enabled = !isSyncing && pendingCount > 0,
+                                    onClick = { localMsg = null; TelegramSyncManager.triggerSync(ctx, force = true) },
+                                    enabled = !syncState.isSyncing && pendingCount > 0,
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.weight(1f).height(34.dp)
                                 ) {
-                                    if (isSyncing) { CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)); Text("Đang đẩy...", fontSize = 12.sp) }
+                                    if (syncState.isSyncing) { CircularProgressIndicator(Modifier.size(14.dp), color = Color.White, strokeWidth = 2.dp); Spacer(Modifier.width(6.dp)); Text("Đang đẩy ngầm...", fontSize = 12.sp) }
                                     else { Icon(Icons.Default.CloudUpload, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(if (pendingCount > 0) "Đẩy Tele ($pendingCount)" else "Đã đồng bộ hết", fontSize = 12.sp) }
                                 }
                                 OutlinedButton(
-                                    onClick = { TelegramImageHelper.clearZoomCache(ctx); storageTick++; syncStatus = "Đã dọn cache zoom." },
-                                    enabled = !isSyncing && cacheBytes > 0L,
+                                    onClick = { TelegramImageHelper.clearZoomCache(ctx); storageTick++; localMsg = "Đã dọn cache zoom." },
+                                    enabled = !syncState.isSyncing && cacheBytes > 0L,
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) { Icon(Icons.Default.DeleteSweep, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Xóa cache", fontSize = 12.sp) }
@@ -166,13 +162,24 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     if (showTgConfig) {
         var tk by remember { mutableStateOf(TelegramConfig.getBotToken(ctx)) }
         var cid by remember { mutableStateOf(TelegramConfig.getChatId(ctx)) }
+        var autoSync by remember { mutableStateOf(TelegramConfig.isAutoSync(ctx)) }
+        var wm by remember { mutableStateOf(TelegramConfig.isWatermarkEnabled(ctx)) }
+        var askNote by remember { mutableStateOf(TelegramConfig.isAskNoteAfterCapture(ctx)) }
         AlertDialog(
-            onDismissRequest = { showTgConfig = false }, title = { Text("Cấu hình Telegram Bot", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
-            text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            onDismissRequest = { showTgConfig = false }, title = { Text("Cài đặt Telegram & Ảnh", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = tk, onValueChange = { tk = it }, label = { Text("Bot Token") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = cid, onValueChange = { cid = it }, label = { Text("Chat ID (-100...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Tự đẩy Telegram ngầm", fontSize = 13.sp); Switch(checked = autoSync, onCheckedChange = { autoSync = it }) }
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Đóng dấu ngày giờ & GPS", fontSize = 13.sp); Switch(checked = wm, onCheckedChange = { wm = it }) }
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Hỏi ghi chú sau khi chụp", fontSize = 13.sp); Switch(checked = askNote, onCheckedChange = { askNote = it }) }
             } },
-            confirmButton = { Button(onClick = { TelegramConfig.save(ctx, tk, cid); syncStatus = "Đã lưu cấu hình Bot."; showTgConfig = false }, enabled = tk.isNotBlank() && cid.isNotBlank()) { Text("Lưu") } },
+            confirmButton = { Button(onClick = {
+                TelegramConfig.save(ctx, tk, cid); TelegramConfig.setAutoSync(ctx, autoSync)
+                TelegramConfig.setWatermarkEnabled(ctx, wm); TelegramConfig.setAskNoteAfterCapture(ctx, askNote)
+                localMsg = "Đã lưu cài đặt."; showTgConfig = false
+                if (autoSync) TelegramSyncManager.triggerSync(ctx)
+            }, enabled = tk.isNotBlank() && cid.isNotBlank()) { Text("Lưu") } },
             dismissButton = { TextButton(onClick = { showTgConfig = false }) { Text("Hủy") } }
         )
     }
@@ -194,22 +201,53 @@ fun EditMaterialInfoDialog(
     var photoPath by remember(loaded) { mutableStateOf(loaded?.photoPath) }
     var tempCaptured by remember { mutableStateOf<String?>(null) }
     var showCam by remember { mutableStateOf(false) }
+    var pendingStampPath by remember { mutableStateOf<String?>(null) }
+    var extraNote by remember { mutableStateOf("") }
+    var stamping by remember { mutableStateOf(false) }
+    var imgVer by remember { mutableIntStateOf(0) }
+
+    val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { showCam = true }
+    fun finishCaptured(moved: String, noteToAdd: String) {
+        val clean = noteToAdd.trim()
+        if (clean.isNotEmpty()) desc = if (desc.isBlank()) clean else "$desc\n$clean"
+        if (TelegramConfig.isWatermarkEnabled(ctx)) {
+            stamping = true
+            scope.launch(Dispatchers.IO) {
+                PhotoStampHelper.stampPhoto(ctx, moved, code, clean.ifEmpty { desc })
+                withContext(Dispatchers.Main) {
+                    tempCaptured?.let { File(it).delete() }
+                    tempCaptured = moved; photoPath = moved; imgVer++; stamping = false
+                }
+            }
+        } else {
+            tempCaptured?.let { File(it).delete() }
+            tempCaptured = moved; photoPath = moved; imgVer++
+        }
+    }
+
     val pickImg = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) scope.launch(Dispatchers.IO) {
             val res = MaterialInfoStore.importFromUri(ctx, uri).getOrNull()
-            withContext(Dispatchers.Main) { if (res != null) { tempCaptured?.let { File(it).delete() }; tempCaptured = res; photoPath = res } }
+            withContext(Dispatchers.Main) { if (res != null) { tempCaptured?.let { File(it).delete() }; tempCaptured = res; photoPath = res; imgVer++ } }
         }
     }
-    val thumb = remember(photoPath) { loadMatBmp(photoPath, 480) }
+    val thumb = remember(photoPath, imgVer) { loadMatBmp(photoPath, 480) }
     AlertDialog(
-        onDismissRequest = { tempCaptured?.let { File(it).delete() }; onDismiss() },
+        onDismissRequest = { if (!stamping) { tempCaptured?.let { File(it).delete() }; onDismiss() } },
         title = { Text(if (lockCode) "Đặc điểm thùng hàng" else "Thêm thông tin liệu", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(value = code, onValueChange = { if (!lockCode) code = it }, readOnly = lockCode, label = { Text("Mã hàng *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Mô tả thùng / số lượng") }, placeholder = { Text("VD: liệu IC - 5000 thùng to vừa", fontSize = 12.sp) }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedButton(onClick = { showCam = true }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp thùng", fontSize = 11.5.sp) }
+                OutlinedButton(onClick = {
+                    if (TelegramConfig.isWatermarkEnabled(ctx) && !PhotoStampHelper.hasLocationPermission(ctx)) {
+                        locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                    } else showCam = true
+                }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chụp thùng", fontSize = 11.5.sp) }
                 OutlinedButton(onClick = { pickImg.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Thư viện", fontSize = 11.5.sp) }
+            }
+            if (stamping) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Text("Đang đóng dấu ngày giờ & GPS...", fontSize = 12.sp)
             }
             if (thumb != null) Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
                 Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -218,10 +256,26 @@ fun EditMaterialInfoDialog(
                 }
             }
         } },
-        confirmButton = { Button(onClick = { MaterialInfoStore.upsert(ctx, MaterialInfoItem(code = code, description = desc, photoPath = photoPath)); onSaved() }, enabled = code.trim().isNotEmpty() && (desc.trim().isNotEmpty() || !photoPath.isNullOrBlank())) { Text("Lưu thư viện") } },
-        dismissButton = { TextButton(onClick = { tempCaptured?.let { File(it).delete() }; onDismiss() }) { Text(dismissLabel) } }
+        confirmButton = { Button(onClick = {
+            MaterialInfoStore.upsert(ctx, MaterialInfoItem(code = code, description = desc, photoPath = photoPath))
+            TelegramSyncManager.triggerSync(ctx)
+            onSaved()
+        }, enabled = !stamping && code.trim().isNotEmpty() && (desc.trim().isNotEmpty() || !photoPath.isNullOrBlank())) { Text("Lưu thư viện") } },
+        dismissButton = { TextButton(onClick = { if (!stamping) { tempCaptured?.let { File(it).delete() }; onDismiss() } }) { Text(dismissLabel) } }
     )
-    if (showCam) Ship32CameraDialog(title = "Chụp thùng: ${code.trim()}", singleShot = true, onPhotoCaptured = { raw -> val m = MaterialInfoStore.movePhotoToStore(ctx, raw); tempCaptured?.let { File(it).delete() }; tempCaptured = m; photoPath = m }, onDismiss = { showCam = false })
+    if (showCam) Ship32CameraDialog(title = "Chụp thùng: ${code.trim()}", singleShot = true, onPhotoCaptured = { raw ->
+        val m = MaterialInfoStore.movePhotoToStore(ctx, raw); showCam = false
+        if (TelegramConfig.isAskNoteAfterCapture(ctx)) { extraNote = ""; pendingStampPath = m } else finishCaptured(m, "")
+    }, onDismiss = { showCam = false })
+    pendingStampPath?.let { p ->
+        AlertDialog(
+            onDismissRequest = { pendingStampPath = null; finishCaptured(p, "") },
+            title = { Text("Bạn muốn điền gì thêm không?", fontSize = 15.5.sp, fontWeight = FontWeight.Bold) },
+            text = { OutlinedTextField(value = extraNote, onValueChange = { extraNote = it }, placeholder = { Text("VD: kệ B2, thùng hơi móp, 5000 pcs...", fontSize = 12.sp) }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth()) },
+            confirmButton = { Button(onClick = { pendingStampPath = null; finishCaptured(p, extraNote) }) { Text("Ghi vào ảnh & mô tả") } },
+            dismissButton = { TextButton(onClick = { pendingStampPath = null; finishCaptured(p, "") }) { Text("Bỏ qua") } }
+        )
+    }
 }
 
 @Composable
