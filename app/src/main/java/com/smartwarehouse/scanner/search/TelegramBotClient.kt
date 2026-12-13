@@ -119,3 +119,31 @@ object TelegramBotClient {
         }
     }
 }
+
+    fun deleteMessage(botToken: String, chatId: String, messageId: Long): Result<Boolean> = runCatching {
+        val token = botToken.trim()
+        val cid = URLEncoder.encode(chatId.trim(), "UTF-8")
+        require(token.isNotEmpty() && cid.isNotEmpty()) { "Thiếu Bot Token hoặc Chat ID" }
+        val conn = (URL("https://api.telegram.org/bot$token/deleteMessage?chat_id=$cid&message_id=$messageId").openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"; connectTimeout = 15000; readTimeout = 20000
+        }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        JSONObject(body).optBoolean("ok", false)
+    }
+
+    fun getFileSize(botToken: String, fileId: String): Result<Long> = runCatching {
+        val token = botToken.trim()
+        val enc = URLEncoder.encode(fileId.trim(), "UTF-8")
+        val conn = (URL("https://api.telegram.org/bot$token/getFile?file_id=$enc").openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15000; readTimeout = 20000
+        }
+        val code = conn.responseCode
+        val body = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
+        conn.disconnect()
+        val json = JSONObject(body)
+        if (!json.optBoolean("ok", false)) error(json.optString("description", "getFile lỗi HTTP $code"))
+        json.optJSONObject("result")?.optLong("file_size", 0L) ?: 0L
+    }
+}

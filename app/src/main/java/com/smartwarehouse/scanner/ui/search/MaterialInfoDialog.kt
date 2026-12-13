@@ -5,7 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,7 +19,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.*
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -27,7 +27,7 @@ import androidx.compose.ui.window.*
 import com.smartwarehouse.scanner.search.*
 import kotlinx.coroutines.*
 import java.io.File
-import kotlin.math.max
+import kotlin.math.*
 
 private fun loadMatBmp(path: String?, maxDim: Int): ImageBitmap? {
     if (path.isNullOrBlank() || !File(path).exists()) return null
@@ -42,16 +42,35 @@ private fun loadMatBmp(path: String?, maxDim: Int): ImageBitmap? {
 @Composable
 fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
     var items by remember { mutableStateOf(MaterialInfoStore.loadAll(ctx)) }
     var query by remember { mutableStateOf("") }
     var editing by remember { mutableStateOf<Pair<MaterialInfoItem?, Boolean>?>(null) }
     var deleting by remember { mutableStateOf<MaterialInfoItem?>(null) }
     var viewingItem by remember { mutableStateOf<MaterialInfoItem?>(null) }
     var showTgConfig by remember { mutableStateOf(false) }
+    var estimatingBackup by remember { mutableStateOf(false) }
+    var backupEst by remember { mutableStateOf<BackupEstimate?>(null) }
+    var backupProgress by remember { mutableStateOf<String?>(null) }
     var photoVer by remember { mutableIntStateOf(0) }
     var storageTick by remember { mutableIntStateOf(0) }
     var localMsg by remember { mutableStateOf<String?>(null) }
     val syncState by TelegramSyncManager.state.collectAsState()
+
+    val createZip = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            backupProgress = "Đang chuẩn bị đóng gói..."
+            scope.launch(Dispatchers.IO) {
+                val res = MaterialInfoStore.exportFullBackupZip(ctx, uri) { d, t, c ->
+                    scope.launch(Dispatchers.Main) { backupProgress = "Đang tải & nén ($d/$t):$c..." }
+                }
+                withContext(Dispatchers.Main) {
+                    backupProgress = null; storageTick++
+                    localMsg = res.fold({ "Đã lưu backup .zip ($it ảnh gốc)." }, { "Lỗi backup: ${it.message}" })
+                }
+            }
+        }
+    }
 
     LaunchedEffect(syncState.version) {
         if (syncState.version > 0) {
@@ -70,19 +89,26 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("Thư Viện Thông Tin Liệu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                        Text("Đã lưu: ${items.size} mã • ${TelegramImageHelper.formatBytes(storeBytes)}", color = Color(0xFFC8E6C9), fontSize = 11.5.sp)
+                        Text("Thư Viện Thông Tin Liệu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Đã lưu: ${items.size} mã • ${MaterialInfoStore.formatSize(storeBytes)}", color = Color(0xFFC8E6C9), fontSize = 11.5.sp)
                     }
+                    IconButton(onClick = {
+                        estimatingBackup = true; backupEst = null
+                        scope.launch(Dispatchers.IO) {
+                            val est = MaterialInfoStore.estimateBackupSize(ctx)
+                            withContext(Dispatchers.Main) { estimatingBackup = false; backupEst = est }
+                        }
+                    }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.CloudDownload, "Backup ZIP", tint = Color.White, modifier = Modifier.size(20.dp)) }
                     IconButton(onClick = { showTgConfig = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Settings, "Cài đặt", tint = Color.White, modifier = Modifier.size(20.dp)) }
-                    Button(onClick = { editing = null to false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp), modifier = Modifier.height(32.dp)) {
-                        Icon(Icons.Default.Add, null, Modifier.size(16.dp)); Text("Thêm", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Button(onClick = { editing = null to false }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black), contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(30.dp)) {
+                        Icon(Icons.Default.Add, null, Modifier.size(15.dp)); Text("Thêm", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
                 Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Card(shape = RoundedCornerShape(10.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text("Ảnh máy: $storeCount file (${TelegramImageHelper.formatBytes(storeBytes)}) • Cache: ${TelegramImageHelper.formatBytes(cacheBytes)}", fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
+                            Text("Ảnh máy: $storeCount file (${MaterialInfoStore.formatSize(storeBytes)}) • Cache: ${MaterialInfoStore.formatSize(cacheBytes)}", fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
                             if (!statusText.isNullOrBlank()) Text(statusText, fontSize = 11.sp, color = Color(0xFF0D47A1))
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
@@ -148,13 +174,40 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
             }
         }
     }
+    if (estimatingBackup || backupProgress != null) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Backup toàn bộ ảnh gốc", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = { Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                Text(backupProgress ?: "Đang tính tổng dung lượng MB/GB...", fontSize = 13.sp)
+            } },
+            confirmButton = {}
+        )
+    }
+    backupEst?.let { est ->
+        val extra = if (est.unknownCount > 0) "\n(${est.unknownCount} ảnh chưa rõ dung lượng gốc)" else ""
+        AlertDialog(
+            onDismissRequest = { backupEst = null },
+            title = { Text("Tải file Backup (.zip)?", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            text = { Text("Tổng: ${est.totalItems} mã • ${est.totalPhotos} ảnh gốc\nDung lượng dự kiến: ${MaterialInfoStore.formatSize(est.totalBytes)}$extra\n\nẢnh sẽ tự tải từ Telegram (tận dụng cache có sẵn) và gom vào 1 file .zip.") },
+            confirmButton = { Button(onClick = {
+                backupEst = null
+                val name = "TT_Lieu_Backup_${ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")}.zip"
+                createZip.launch(name)
+            }) { Text("Tải về (${MaterialInfoStore.formatSize(est.totalBytes)})") } },
+            dismissButton = { TextButton(onClick = { backupEst = null }) { Text("Hủy") } }
+        )
+    }
     editing?.let { (target, locked) ->
         EditMaterialInfoDialog(initialCode = target?.code.orEmpty(), lockCode = locked, existing = target, onSaved = { items = MaterialInfoStore.loadAll(ctx); storageTick++; onChanged(); editing = null }, onDismiss = { editing = null })
     }
     deleting?.let { target ->
+        val note = if (target.telegramMessageId != null) "Xóa mô tả, ảnh trên máy và gửi lệnh xóa luôn trên kênh Telegram?"
+        else if (target.isSynced()) "Xóa mô tả và ảnh trên máy? (Ảnh cũ chưa lưu ID tin nhắn nên cần xóa tay trên Telegram nếu muốn.)"
+        else "Xóa mô tả và ảnh thùng hàng của mã này khỏi thư viện trên máy?"
         AlertDialog(
-            onDismissRequest = { deleting = null }, title = { Text("Xóa thông tin [${target.code}]?") },
-            text = { Text("Xóa mô tả và ảnh thùng hàng của mã này khỏi thư viện trên máy?") },
+            onDismissRequest = { deleting = null }, title = { Text("Xóa thông tin [${target.code}]?") }, text = { Text(note) },
             confirmButton = { Button(onClick = { items = MaterialInfoStore.delete(ctx, target.code); storageTick++; onChanged(); deleting = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } },
             dismissButton = { TextButton(onClick = { deleting = null }) { Text("Hủy") } }
         )
@@ -172,7 +225,7 @@ fun MaterialInfoLibraryDialog(onChanged: () -> Unit, onDismiss: () -> Unit) {
                 OutlinedTextField(value = cid, onValueChange = { cid = it }, label = { Text("Chat ID (-100...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Tự đẩy Telegram ngầm", fontSize = 13.sp); Switch(checked = autoSync, onCheckedChange = { autoSync = it }) }
                 Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Đóng dấu ngày giờ & GPS", fontSize = 13.sp); Switch(checked = wm, onCheckedChange = { wm = it }) }
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Hỏi ghi chú sau khi chụp", fontSize = 13.sp); Switch(checked = askNote, onCheckedChange = { askNote = it }) }
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) { Text("Chỉnh chữ & kéo vị trí", fontSize = 13.sp); Switch(checked = askNote, onCheckedChange = { askNote = it }) }
             } },
             confirmButton = { Button(onClick = {
                 TelegramConfig.save(ctx, tk, cid); TelegramConfig.setAutoSync(ctx, autoSync)
@@ -201,19 +254,18 @@ fun EditMaterialInfoDialog(
     var photoPath by remember(loaded) { mutableStateOf(loaded?.photoPath) }
     var tempCaptured by remember { mutableStateOf<String?>(null) }
     var showCam by remember { mutableStateOf(false) }
-    var pendingStampPath by remember { mutableStateOf<String?>(null) }
-    var extraNote by remember { mutableStateOf("") }
+    var previewPath by remember { mutableStateOf<String?>(null) }
     var stamping by remember { mutableStateOf(false) }
     var imgVer by remember { mutableIntStateOf(0) }
 
     val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { showCam = true }
-    fun finishCaptured(moved: String, noteToAdd: String) {
-        val clean = noteToAdd.trim()
+    fun applyPhoto(moved: String, lines: List<String>?, xf: Float, yf: Float, addedNote: String) {
+        val clean = addedNote.trim()
         if (clean.isNotEmpty()) desc = if (desc.isBlank()) clean else "$desc\n$clean"
-        if (TelegramConfig.isWatermarkEnabled(ctx)) {
+        if (!lines.isNullOrEmpty()) {
             stamping = true
             scope.launch(Dispatchers.IO) {
-                PhotoStampHelper.stampPhoto(ctx, moved, code, clean.ifEmpty { desc })
+                PhotoStampHelper.stampPhoto(moved, lines, xf, yf)
                 withContext(Dispatchers.Main) {
                     tempCaptured?.let { File(it).delete() }
                     tempCaptured = moved; photoPath = moved; imgVer++; stamping = false
@@ -247,7 +299,7 @@ fun EditMaterialInfoDialog(
                 OutlinedButton(onClick = { pickImg.launch("image/*") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(6.dp)) { Icon(Icons.Default.PhotoLibrary, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Thư viện", fontSize = 11.5.sp) }
             }
             if (stamping) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Text("Đang đóng dấu ngày giờ & GPS...", fontSize = 12.sp)
+                CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Text("Đang đóng dấu lên ảnh...", fontSize = 12.sp)
             }
             if (thumb != null) Box(Modifier.fillMaxWidth().height(130.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black), contentAlignment = Alignment.Center) {
                 Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
@@ -265,16 +317,95 @@ fun EditMaterialInfoDialog(
     )
     if (showCam) Ship32CameraDialog(title = "Chụp thùng: ${code.trim()}", singleShot = true, onPhotoCaptured = { raw ->
         val m = MaterialInfoStore.movePhotoToStore(ctx, raw); showCam = false
-        if (TelegramConfig.isAskNoteAfterCapture(ctx)) { extraNote = ""; pendingStampPath = m } else finishCaptured(m, "")
+        val wm = TelegramConfig.isWatermarkEnabled(ctx); val ask = TelegramConfig.isAskNoteAfterCapture(ctx)
+        if (wm && ask) previewPath = m
+        else if (wm) scope.launch(Dispatchers.IO) {
+            val loc = PhotoStampHelper.getLocationLine(ctx)
+            val lines = PhotoStampHelper.buildLines(code, loc, desc)
+            withContext(Dispatchers.Main) { applyPhoto(m, lines, 0.03f, 0.78f, "") }
+        } else applyPhoto(m, null, 0f, 0f, "")
     }, onDismiss = { showCam = false })
-    pendingStampPath?.let { p ->
-        AlertDialog(
-            onDismissRequest = { pendingStampPath = null; finishCaptured(p, "") },
-            title = { Text("Bạn muốn điền gì thêm không?", fontSize = 15.5.sp, fontWeight = FontWeight.Bold) },
-            text = { OutlinedTextField(value = extraNote, onValueChange = { extraNote = it }, placeholder = { Text("VD: kệ B2, thùng hơi móp, 5000 pcs...", fontSize = 12.sp) }, minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth()) },
-            confirmButton = { Button(onClick = { pendingStampPath = null; finishCaptured(p, extraNote) }) { Text("Ghi vào ảnh & mô tả") } },
-            dismissButton = { TextButton(onClick = { pendingStampPath = null; finishCaptured(p, "") }) { Text("Bỏ qua") } }
+    previewPath?.let { p ->
+        PhotoStampPreviewDialog(
+            path = p, code = code, initialNote = "",
+            onConfirm = { lines, xf, yf, note -> previewPath = null; applyPhoto(p, lines, xf, yf, note) },
+            onSkipStamp = { note -> previewPath = null; applyPhoto(p, null, 0f, 0f, note) }
         )
+    }
+}
+
+@Composable
+private fun PhotoStampPreviewDialog(
+    path: String, code: String, initialNote: String,
+    onConfirm: (List<String>, Float, Float, String) -> Unit, onSkipStamp: (String) -> Unit
+) {
+    val ctx = LocalContext.current
+    val density = LocalDensity.current
+    val timeMs = remember(path) { System.currentTimeMillis() }
+    val bmp = remember(path) { loadMatBmp(path, 1600) }
+    var loc by remember(path) { mutableStateOf<String?>(null) }
+    var note by remember(path) { mutableStateOf(initialNote) }
+    var xFrac by remember(path) { mutableFloatStateOf(0.03f) }
+    var yFrac by remember(path) { mutableFloatStateOf(0.75f) }
+    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var ovSize by remember { mutableStateOf(IntSize.Zero) }
+    LaunchedEffect(path) { loc = withContext(Dispatchers.IO) { PhotoStampHelper.getLocationLine(ctx) } }
+    val lines = remember(code, loc, note, timeMs) { PhotoStampHelper.buildLines(code, loc, note, timeMs) }
+
+    Dialog(onDismissRequest = { onSkipStamp("") }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = Color.Black) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("Kéo khối chữ đến vị trí mong muốn", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                    TextButton(onClick = { onSkipStamp(note) }) { Text("Bỏ chữ", color = Color(0xFFFFD54F)) }
+                }
+                Box(Modifier.fillMaxWidth().weight(1f).onSizeChanged { boxSize = it }, contentAlignment = Alignment.Center) {
+                    if (bmp != null) {
+                        Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                        if (boxSize.width > 0 && boxSize.height > 0) {
+                            val scale = min(boxSize.width.toFloat() / bmp.width, boxSize.height.toFloat() / bmp.height)
+                            val dispW = bmp.width * scale; val dispH = bmp.height * scale
+                            val offX = (boxSize.width - dispW) / 2f; val offY = (boxSize.height - dispH) / 2f
+                            val maxX = (dispW - ovSize.width).coerceAtLeast(0f)
+                            val maxY = (dispH - ovSize.height).coerceAtLeast(0f)
+                            val px = offX + (xFrac * dispW).coerceIn(0f, maxX)
+                            val py = offY + (yFrac * dispH).coerceIn(0f, maxY)
+                            val fontSp = with(density) { (dispW * 0.028f).coerceIn(11f, 28f).toSp() }
+                            val maxDp = with(density) { (dispW * 0.90f).toDp() }
+                            Box(
+                                Modifier.align(Alignment.TopStart)
+                                    .offset { IntOffset(px.roundToInt(), py.roundToInt()) }
+                                    .widthIn(max = maxDp)
+                                    .onSizeChanged { ovSize = it }
+                                    .background(Color(0x9B000000), RoundedCornerShape(6.dp))
+                                    .border(1.dp, Color(0xAA00E676), RoundedCornerShape(6.dp))
+                                    .pointerInput(dispW, dispH, ovSize) {
+                                        detectDragGestures { ch, drag ->
+                                            ch.consume()
+                                            xFrac = ((xFrac * dispW + drag.x).coerceIn(0f, (dispW - ovSize.width).coerceAtLeast(0f))) / dispW
+                                            yFrac = ((yFrac * dispH + drag.y).coerceIn(0f, (dispH - ovSize.height).coerceAtLeast(0f))) / dispH
+                                        }
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            ) {
+                                Text(lines.joinToString("\n"), color = Color.White, fontSize = fontSp, fontWeight = FontWeight.Bold, lineHeight = fontSp * 1.28f)
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().background(Color(0xFF1E1E1E)).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = note, onValueChange = { note = it },
+                        placeholder = { Text("Điền thêm thông tin (nếu muốn)...", fontSize = 12.sp, color = Color.LightGray) },
+                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                        maxLines = 2, modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { onConfirm(lines, xFrac, yFrac, note) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black)) {
+                        Text("Lưu", fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        }
     }
 }
 

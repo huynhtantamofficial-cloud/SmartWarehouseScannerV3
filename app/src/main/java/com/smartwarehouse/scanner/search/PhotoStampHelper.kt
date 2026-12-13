@@ -20,7 +20,7 @@ object PhotoStampHelper {
 
     @SuppressLint("MissingPermission")
     @Suppress("DEPRECATION")
-    private fun getLocationLine(ctx: Context): String? {
+    fun getLocationLine(ctx: Context): String? {
         if (!hasLocationPermission(ctx)) return null
         return runCatching {
             val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as? LocationManager ?: return null
@@ -40,46 +40,54 @@ object PhotoStampHelper {
         }.getOrNull()
     }
 
-    fun stampPhoto(ctx: Context, filePath: String, code: String, note: String): Boolean = runCatching {
+    fun buildLines(code: String, location: String?, note: String, timeMs: Long = System.currentTimeMillis()): List<String> {
+        val out = mutableListOf<String>()
+        val timeStr = ship32Fmt(timeMs, "dd/MM/yyyy HH:mm:ss")
+        out += if (code.isNotBlank()) "$timeStr • ${code.trim()}" else timeStr
+        if (!location.isNullOrBlank()) out += location.trim()
+        note.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += it }
+        return out
+    }
+
+    fun stampPhoto(filePath: String, rawLines: List<String>, xFrac: Float = 0.03f, yFrac: Float = 0.78f): Boolean = runCatching {
         val file = File(filePath)
-        if (!file.exists()) return false
+        if (!file.exists() || rawLines.isEmpty()) return false
         val bmp = BitmapFactory.decodeFile(filePath, BitmapFactory.Options().apply { inMutable = true }) ?: return false
         try {
             val w = bmp.width.toFloat()
             val h = bmp.height.toFloat()
             val textSize = (w * 0.028f).coerceIn(22f, 96f)
-            val pad = textSize * 0.7f
+            val pad = textSize * 0.55f
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
                 this.textSize = textSize
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setShadowLayer(4f, 2f, 2f, Color.BLACK)
             }
-            val timeStr = ship32Fmt(System.currentTimeMillis(), "dd/MM/yyyy HH:mm:ss")
-            val rawLines = mutableListOf<String>()
-            rawLines += if (code.isNotBlank()) "$timeStr  •  ${code.trim()}" else timeStr
-            getLocationLine(ctx)?.let { rawLines += it }
-            if (note.isNotBlank()) rawLines += "Ghi chú: ${note.trim()}"
-
-            val maxW = w - pad * 2
+            val maxTextW = w * 0.88f
             val lines = mutableListOf<String>()
             for (rl in rawLines) {
                 var rest = rl
-                while (rest.isNotEmpty() && lines.size < 6) {
-                    val count = paint.breakText(rest, true, maxW, null).coerceAtLeast(1)
+                while (rest.isNotEmpty() && lines.size < 8) {
+                    val count = paint.breakText(rest, true, maxTextW, null).coerceAtLeast(1)
                     lines += rest.substring(0, count).trim()
                     rest = rest.substring(count).trim()
                 }
             }
+            val widest = lines.maxOfOrNull { paint.measureText(it) } ?: 0f
             val lineH = textSize * 1.32f
-            val boxH = lines.size * lineH + pad * 1.6f
-            val canvas = Canvas(bmp)
-            val bg = Paint().apply { color = Color.argb(155, 0, 0, 0) }
-            canvas.drawRect(0f, h - boxH, w, h, bg)
+            val boxW = (widest + pad * 2).coerceAtMost(w)
+            val boxH = (lines.size * lineH + pad * 1.4f).coerceAtMost(h)
+            val bx = (xFrac * w).coerceIn(0f, (w - boxW).coerceAtLeast(0f))
+            val by = (yFrac * h).coerceIn(0f, (h - boxH).coerceAtLeast(0f))
 
-            var y = h - boxH + pad + textSize
+            val canvas = Canvas(bmp)
+            val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(155, 0, 0, 0) }
+            canvas.drawRoundRect(RectF(bx, by, bx + boxW, by + boxH), pad * 0.6f, pad * 0.6f, bg)
+
+            var y = by + pad * 0.7f + textSize
             for (ln in lines) {
-                canvas.drawText(ln, pad, y, paint)
+                canvas.drawText(ln, bx + pad, y, paint)
                 y += lineH
             }
             val tmp = File(file.parentFile, "${file.name}.stamp.tmp")
