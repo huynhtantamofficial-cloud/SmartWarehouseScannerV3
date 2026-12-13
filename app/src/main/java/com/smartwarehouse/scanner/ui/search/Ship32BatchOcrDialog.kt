@@ -28,6 +28,9 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.smartwarehouse.scanner.search.*
 import kotlinx.coroutines.*
 import java.io.File
@@ -35,305 +38,192 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-private fun loadOcrBmp(path: String?, maxDim: Int = 2400): Bitmap? {
+private val fastOcrClient by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+
+private fun loadOcrBmp(path: String?, maxDim: Int = 1600): Bitmap? {
     if (path.isNullOrBlank() || !File(path).exists()) return null
     return runCatching {
         val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bd)
-        var s = 1
-        while (max(bd.outWidth, bd.outHeight) / s > maxDim) s *= 2
+        var s = 1; while (max(bd.outWidth, bd.outHeight) / s > maxDim) s *= 2
         BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = s })
     }.getOrNull()
 }
 
+private fun prepareCropForOcr(bmp: Bitmap, boxW: Float, boxH: Float, zoom: Float, pan: Offset): Triple<Bitmap, Float, Pair<Int, Int>>? {
+    val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
+    if (bw <= 0f || bh <= 0f || boxW <= 0f || boxH <= 0f) return null
+    val base = min(boxW / bw, boxH / bh)
+    val cx = boxW / 2f; val cy = boxH / 2f
+    val ox = (boxW - bw * base) / 2f; val oy = (boxH - bh * base) / 2f
+    fun toBx(sx: Float) = (((sx - cx - pan.x) / zoom + cx - ox) / base).toInt().coerceIn(0, bmp.width)
+    fun toBy(sy: Float) = (((sy - cy - pan.y) / zoom + cy - oy) / base).toInt().coerceIn(0, bmp.height)
+    val l = toBx(0f); val t = toBy(0f); val cw = toBx(boxW) - l; val ch = toBy(boxH) - t
+    if (cw < 16 || ch < 16) return null
+    val crop = Bitmap.createBitmap(bmp, l, t, cw, ch)
+    val mx = max(cw, ch); val sc = if (mx > 1280) 1280f / mx else 1f
+    val out = if (sc < 1f) Bitmap.createScaledBitmap(crop, (cw * sc).toInt().coerceAtLeast(1), (ch * sc).toInt().coerceAtLeast(1), true).also { crop.recycle() } else crop
+    return Triple(out, sc, l to t)
+}
+
 @Composable
 fun Ship32BatchOcrDialog(
-    items: List<Ship32Item>,
-    initialIndex: Int = 0,
-    onUpdateItem: (Ship32Item) -> Unit,
-    onPhotoModified: () -> Unit = {},
-    onDismiss: () -> Unit
+    items: List<Ship32Item>, initialIndex: Int = 0,
+    onUpdateItem: (Ship32Item) -> Unit, onPhotoModified: () -> Unit = {}, onDismiss: () -> Unit
 ) {
-    if (items.isEmpty()) { onDismiss(); return }
+    val pendingIds = remember { items.filter { it.code.isBlank() || it.qty.isBlank() }.map { it.id } }
+    if (pendingIds.isEmpty()) { LaunchedEffect(Unit) { onDismiss() }; return }
     val scope = rememberCoroutineScope()
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val stepLabels = remember { listOf("1.Mã*", "2.Số lượng", "3.Ghi chú") }
-    val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs)", "Ghi chú thêm") }
-
-    var idx by remember { mutableIntStateOf(initialIndex.coerceIn(0, items.lastIndex)) }
-    val cur = items[idx.coerceIn(0, items.lastIndex)]
-
+    val stepLabels = remember { listOf("1.Mã*", "2.Số lượng*", "3.Ghi chú") }
+    val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs) *", "Ghi chú thêm") }
+    var idx by remember { mutableIntStateOf(initialIndex.coerceIn(0, pendingIds.lastIndex)) }
+    val cur = items.firstOrNull { it.id == pendingIds[idx.coerceIn(0, pendingIds.lastIndex)] } ?: run { LaunchedEffect(idx) { onDismiss() }; return }
     val values = remember(cur.id) { mutableStateListOf(cur.code, cur.qty, cur.note) }
-    var activeStep by remember(cur.id) { mutableIntStateOf(0) }
+    var activeStep by remember(cur.id) { mutableIntStateOf(if (cur.code.isNotBlank() && cur.qty.isBlank()) 1 else 0) }
     var zoom by remember(cur.id) { mutableFloatStateOf(1f) }
     var pan by remember(cur.id) { mutableStateOf(Offset.Zero) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var imgVer by remember { mutableIntStateOf(0) }
-    var isScanning by remember { mutableStateOf(false) }
-    var ocrBoxes by remember(cur.id) { mutableStateOf<List<OcrBox>>(emptyList()) }
+    var isScanning by remember(cur.id) { mutableStateOf(false) }
+    var warnMsg by remember(cur.id) { mutableStateOf<String?>(null) }
     var showStamp by remember { mutableStateOf(false) }
-
-    val rawBmp = remember(cur.photoPath, imgVer) { loadOcrBmp(cur.photoPath, 2400) }
+    val boxCache = remember { mutableStateMapOf<String, List<OcrBox>>() }
+    var ocrBoxes by remember(cur.id) { mutableStateOf(boxCache[cur.id].orEmpty()) }
+    var rawBmp by remember(cur.id, imgVer) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(cur.id, cur.photoPath, imgVer) { rawBmp = withContext(Dispatchers.IO) { loadOcrBmp(cur.photoPath, 1600) } }
     val imgBmp = remember(rawBmp) { rawBmp?.asImageBitmap() }
+    val hasCode = values[0].isNotBlank(); val hasQty = values[1].isNotBlank(); val canProceed = hasCode && hasQty
+    val doneTotal = items.count { it.code.isNotBlank() && it.qty.isNotBlank() }
 
     fun saveCurrent() {
-        val nc = values[0].trim()
-        val nq = values[1].trim()
-        val nn = values[2].trim()
-        if (nc != cur.code || nq != cur.qty || nn != cur.note) {
-            onUpdateItem(cur.copy(code = nc, qty = nq, note = nn))
-        }
+        val nc = values[0].trim(); val nq = values[1].trim(); val nn = values[2].trim()
+        if (nc != cur.code || nq != cur.qty || nn != cur.note) onUpdateItem(cur.copy(code = nc, qty = nq, note = nn))
     }
-
-    fun runOcr() {
-        val b = rawBmp ?: return
+    fun runOcr(targetId: String = cur.id, b: Bitmap? = rawBmp) {
+        val bmp = b ?: return
         if (boxSize.width <= 0 || boxSize.height <= 0 || isScanning) return
-        val crop = CropOcrHelper.cropVisibleRegion(b, boxSize.width.toFloat(), boxSize.height.toFloat(), zoom, pan) ?: return
+        val bw = bmp.width.toFloat(); val bh = bmp.height.toFloat()
+        val cz = zoom; val cp = pan; val cw = boxSize.width.toFloat(); val ch = boxSize.height.toFloat()
         isScanning = true
-        CropOcrHelper.scanBoxes(crop) { boxes ->
-            isScanning = false
-            ocrBoxes = boxes
+        scope.launch(Dispatchers.Default) {
+            val prep = prepareCropForOcr(bmp, cw, ch, cz, cp) ?: run { withContext(Dispatchers.Main) { isScanning = false }; return@launch }
+            val (inBmp, sc, off) = prep
+            fastOcrClient.process(InputImage.fromBitmap(inBmp, 0)).addOnSuccessListener { vt ->
+                val boxes = ArrayList<OcrBox>(32)
+                for (bl in vt.textBlocks) for (ln in bl.lines) for (el in ln.elements) {
+                    val r = el.boundingBox ?: continue; val t = el.text.trim(); if (t.isEmpty()) continue
+                    boxes += OcrBox(t, ((off.first + r.left / sc) / bw).coerceIn(0f, 1f), ((off.second + r.top / sc) / bh).coerceIn(0f, 1f), ((off.first + r.right / sc) / bw).coerceIn(0f, 1f), ((off.second + r.bottom / sc) / bh).coerceIn(0f, 1f))
+                }
+                inBmp.recycle(); boxCache[targetId] = boxes
+                if (cur.id == targetId) { ocrBoxes = boxes; isScanning = false }
+            }.addOnFailureListener { inBmp.recycle(); if (cur.id == targetId) isScanning = false }
         }
     }
+    LaunchedEffect(cur.id, rawBmp, boxSize) {
+        if (rawBmp != null && boxSize.width > 0 && boxSize.height > 0 && !boxCache.containsKey(cur.id) && !isScanning) runOcr(cur.id, rawBmp)
+    }
 
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false)
-    ) {
+    Dialog(onDismissRequest = {}, properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnBackPress = false, dismissOnClickOutside = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 8.dp, vertical = 4.dp),
-                    Arrangement.SpaceBetween, Alignment.CenterVertically
-                ) {
-                    Text(
-                        "Ảnh ${idx + 1}/${items.size} • Đã có mã: ${items.count { it.code.isNotBlank() }}",
-                        color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, modifier = Modifier.weight(1f)
-                    )
-                    Surface(
-                        onClick = { zoom = 1f; pan = Offset.Zero },
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xFF1565C0)
-                    ) {
+                Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("Chưa xong ${idx + 1}/${pendingIds.size} • Đủ: $doneTotal/${items.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Surface(onClick = { zoom = 1f; pan = Offset.Zero }, shape = RoundedCornerShape(50), color = Color(0xFF1565C0)) {
                         Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Search, null, tint = Color.White, modifier = Modifier.size(13.dp))
                             Spacer(Modifier.width(2.dp))
                             Text(String.format(Locale.US, "%.1fx", zoom), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
-                    if (!cur.photoPath.isNullOrBlank()) {
-                        IconButton(onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                if (Ship32Store.rotateSavedPhoto90(cur.photoPath)) {
-                                    withContext(Dispatchers.Main) { zoom = 1f; pan = Offset.Zero; ocrBoxes = emptyList(); imgVer++; onPhotoModified() }
-                                }
-                            }
-                        }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.RotateRight, "Xoay", tint = Color.White, modifier = Modifier.size(20.dp))
-                        }
-                        IconButton(onClick = { saveCurrent(); showStamp = true }, modifier = Modifier.size(34.dp)) {
-                            Icon(Icons.Default.Edit, "Chèn chữ lên ảnh", tint = Color(0xFF69F0AE), modifier = Modifier.size(19.dp))
-                        }
+                    cur.photoPath?.takeIf { it.isNotBlank() }?.let { pp ->
+                        IconButton(onClick = { scope.launch(Dispatchers.IO) { if (Ship32Store.rotateSavedPhoto90(pp)) withContext(Dispatchers.Main) { zoom = 1f; pan = Offset.Zero; boxCache.remove(cur.id); ocrBoxes = emptyList(); imgVer++; onPhotoModified() } } }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.RotateRight, "Xoay", tint = Color.White, modifier = Modifier.size(20.dp)) }
+                        IconButton(onClick = { saveCurrent(); showStamp = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Edit, "Chèn chữ", tint = Color(0xFF69F0AE), modifier = Modifier.size(19.dp)) }
                     }
-                    IconButton(onClick = { saveCurrent(); onDismiss() }, modifier = Modifier.size(34.dp)) {
-                        Icon(Icons.Default.Close, "Đóng", tint = Color.White)
-                    }
+                    IconButton(onClick = { saveCurrent(); onDismiss() }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
-
-                Box(
-                    Modifier.fillMaxWidth().weight(if (imeOpen) 0.34f else 0.56f)
-                        .background(Color.Black).clipToBounds()
-                        .onSizeChanged { boxSize = it }
-                        .pointerInput(cur.id) {
-                            detectTransformGestures { _, pc, zc, _ ->
-                                val nz = (zoom * zc).coerceIn(1f, 5f)
-                                val mx = (nz - 1f) * boxSize.width * 0.6f
-                                val my = (nz - 1f) * boxSize.height * 0.6f
-                                zoom = nz
-                                pan = if (nz <= 1f) Offset.Zero else Offset((pan.x + pc.x).coerceIn(-mx, mx), (pan.y + pc.y).coerceIn(-my, my))
-                            }
+                Box(Modifier.fillMaxWidth().weight(if (imeOpen) 0.34f else 0.56f).background(Color.Black).clipToBounds().onSizeChanged { boxSize = it }
+                    .pointerInput(cur.id) {
+                        detectTransformGestures { _, pc, zc, _ ->
+                            val nz = (zoom * zc).coerceIn(1f, 5f); val mx = (nz - 1f) * boxSize.width * 0.6f; val my = (nz - 1f) * boxSize.height * 0.6f
+                            zoom = nz; pan = if (nz <= 1f) Offset.Zero else Offset((pan.x + pc.x).coerceIn(-mx, mx), (pan.y + pc.y).coerceIn(-my, my))
                         }
-                        .pointerInput(cur.id, ocrBoxes, rawBmp, activeStep, zoom, pan, boxSize) {
-                            detectTapGestures { tap ->
-                                val b = rawBmp ?: return@detectTapGestures
-                                if (ocrBoxes.isEmpty() || boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
-                                val cx = boxSize.width / 2f; val cy = boxSize.height / 2f
-                                val lx = (tap.x - cx - pan.x) / zoom + cx
-                                val ly = (tap.y - cy - pan.y) / zoom + cy
-                                val bmpW = b.width.toFloat(); val bmpH = b.height.toFloat()
-                                val base = min(boxSize.width / bmpW, boxSize.height / bmpH)
-                                val dispW = bmpW * base; val dispH = bmpH * base
-                                val ox = (boxSize.width - dispW) / 2f; val oy = (boxSize.height - dispH) / 2f
-                                val nx = (lx - ox) / dispW; val ny = (ly - oy) / dispH
-                                val pad = 0.008f / zoom
-                                val hit = ocrBoxes.filter {
-                                    nx in (it.left - pad)..(it.right + pad) && ny in (it.top - pad)..(it.bottom + pad)
-                                }.minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
-                                if (hit != null) {
-                                    values[activeStep] = hit.text.trim()
-                                    if (activeStep == 0) activeStep = 1
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
+                    }.pointerInput(cur.id, ocrBoxes, rawBmp, activeStep, zoom, pan, boxSize) {
+                        detectTapGestures { tap ->
+                            val b = rawBmp ?: return@detectTapGestures
+                            if (ocrBoxes.isEmpty() || boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
+                            val cx = boxSize.width / 2f; val cy = boxSize.height / 2f
+                            val lx = (tap.x - cx - pan.x) / zoom + cx; val ly = (tap.y - cy - pan.y) / zoom + cy
+                            val base = min(boxSize.width / b.width.toFloat(), boxSize.height / b.height.toFloat())
+                            val dw = b.width * base; val dh = b.height * base
+                            val nx = (lx - (boxSize.width - dw) / 2f) / dw; val ny = (ly - (boxSize.height - dh) / 2f) / dh
+                            val pad = 0.01f / zoom
+                            ocrBoxes.filter { nx in (it.left - pad)..(it.right + pad) && ny in (it.top - pad)..(it.bottom + pad) }
+                                .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }?.let { values[activeStep] = it.text.trim(); warnMsg = null; if (activeStep == 0) activeStep = 1 }
+                        }
+                    }, contentAlignment = Alignment.Center) {
                     Box(Modifier.fillMaxSize().graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y)) {
-                        if (imgBmp != null) {
-                            Image(bitmap = imgBmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                        } else {
-                            Text("Mục này không có ảnh", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
+                        when {
+                            imgBmp != null -> Image(bitmap = imgBmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            !cur.photoPath.isNullOrBlank() -> CircularProgressIndicator(color = Color(0xFF00E676), modifier = Modifier.align(Alignment.Center))
+                            else -> Text("Mục này không có ảnh", color = Color.LightGray, fontSize = 13.sp, modifier = Modifier.align(Alignment.Center))
                         }
-                        if (ocrBoxes.isNotEmpty() && rawBmp != null) {
-                            Canvas(Modifier.fillMaxSize()) {
-                                val bmpW = rawBmp.width.toFloat(); val bmpH = rawBmp.height.toFloat()
-                                val base = min(size.width / bmpW, size.height / bmpH)
-                                val dispW = bmpW * base; val dispH = bmpH * base
-                                val ox = (size.width - dispW) / 2f; val oy = (size.height - dispH) / 2f
-                                val sw = (2.5f / zoom).coerceAtLeast(0.8f)
-                                ocrBoxes.forEach { box ->
-                                    val picked = values.any { it.isNotBlank() && it == box.text.trim() }
-                                    val tl = Offset(ox + box.left * dispW, oy + box.top * dispH)
-                                    val sz = Size((box.right - box.left) * dispW, (box.bottom - box.top) * dispH)
-                                    drawRect(if (picked) Color(0x6600E676) else Color(0x55FFEB3B), tl, sz)
-                                    drawRect(if (picked) Color(0xFF00E676) else Color(0xFFFFD600), tl, sz, style = Stroke(sw))
-                                }
+                        val b = rawBmp
+                        if (ocrBoxes.isNotEmpty() && b != null) Canvas(Modifier.fillMaxSize()) {
+                            val base = min(size.width / b.width.toFloat(), size.height / b.height.toFloat())
+                            val dw = b.width * base; val dh = b.height * base
+                            val ox = (size.width - dw) / 2f; val oy = (size.height - dh) / 2f
+                            val sw = (2.5f / zoom).coerceAtLeast(0.8f)
+                            ocrBoxes.forEach { box ->
+                                val picked = values.any { it.isNotBlank() && it == box.text }
+                                val tl = Offset(ox + box.left * dw, oy + box.top * dh); val sz = Size((box.right - box.left) * dw, (box.bottom - box.top) * dh)
+                                drawRect(if (picked) Color(0x6600E676) else Color(0x55FFEB3B), tl, sz)
+                                drawRect(if (picked) Color(0xFF00E676) else Color(0xFFFFD600), tl, sz, style = Stroke(sw))
                             }
                         }
                     }
                 }
-
-                Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.width(42.dp).height(4.dp).clip(RoundedCornerShape(2.dp)).background(Color.Gray.copy(alpha = 0.5f)))
-                }
-
-                Column(
-                    Modifier.fillMaxWidth().weight(if (imeOpen) 0.66f else 0.44f)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.66f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { runOcr() },
-                            enabled = !isScanning && rawBmp != null,
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
-                        ) {
-                            if (isScanning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                            else Icon(Icons.Default.DocumentScanner, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text(if (isScanning) "Đang quét..." else "Quét OCR", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Button(onClick = { runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
+                            if (isScanning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Default.DocumentScanner, null, Modifier.size(17.dp))
+                            Spacer(Modifier.width(6.dp)); Text(if (isScanning) "Đang quét..." else "Quét lại", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         }
-                        Text(
-                            "Đang nhập: ${fieldHints[activeStep]}",
-                            color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp
-                        )
+                        Text("Đang nhập: ${fieldHints[activeStep]}", color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
                     }
-
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         stepLabels.forEachIndexed { sIdx, label ->
-                            val selected = activeStep == sIdx
-                            val filled = values[sIdx].isNotBlank()
-                            FilterChip(
-                                selected = selected,
-                                onClick = { activeStep = sIdx },
-                                label = {
-                                    Text(
-                                        if (filled) "$label ✓" else label,
-                                        fontSize = 12.sp,
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                    )
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
+                            FilterChip(selected = activeStep == sIdx, onClick = { activeStep = sIdx; warnMsg = null }, label = { Text(if (values[sIdx].isNotBlank()) "$label ✓" else label, fontSize = 11.5.sp, maxLines = 1) }, modifier = Modifier.weight(1f))
                         }
                     }
-
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = values[activeStep],
-                            onValueChange = { values[activeStep] = it },
-                            label = { Text(fieldHints[activeStep]) },
-                            singleLine = activeStep != 2,
-                            maxLines = if (activeStep == 2) 2 else 1,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = if (activeStep == 1) KeyboardType.Number else KeyboardType.Text
-                            ),
-                            trailingIcon = {
-                                if (values[activeStep].isNotEmpty()) {
-                                    IconButton(onClick = { values[activeStep] = "" }) {
-                                        Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp))
-                                    }
-                                }
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilledTonalButton(
-                            onClick = { activeStep = (activeStep + 1) % 3 },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
-                        ) {
-                            Text("Bỏ qua ›", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        }
+                        OutlinedTextField(value = values[activeStep], onValueChange = { values[activeStep] = it; warnMsg = null }, label = { Text(fieldHints[activeStep]) }, singleLine = activeStep != 2, maxLines = if (activeStep == 2) 2 else 1, keyboardOptions = KeyboardOptions(keyboardType = if (activeStep == 1) KeyboardType.Number else KeyboardType.Text), trailingIcon = { if (values[activeStep].isNotEmpty()) IconButton(onClick = { values[activeStep] = "" }) { Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp)) } }, modifier = Modifier.weight(1f))
+                        FilledTonalButton(onClick = { activeStep = (activeStep + 1) % 3; warnMsg = null }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) { Text("Đổi ô ›", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
                     }
-
-                    if (values.any { it.isNotBlank() }) {
-                        val preview = buildList {
-                            if (values[0].isNotBlank()) add("Mã: ${values[0].trim()}")
-                            if (values[1].isNotBlank()) add("SL: ${values[1].trim()}")
-                            if (values[2].isNotBlank()) add("GC: ${values[2].trim()}")
-                        }.joinToString("  •  ")
-                        Text(preview, fontSize = 11.5.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.Medium)
-                    }
-
+                    warnMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold) }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { saveCurrent(); if (idx > 0) idx-- },
-                            enabled = idx > 0,
-                            modifier = Modifier.weight(0.9f).height(42.dp)
-                        ) {
-                            Icon(Icons.Default.ChevronLeft, null, Modifier.size(18.dp))
-                            Text("Ảnh trước", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Button(
-                            onClick = {
-                                saveCurrent()
-                                if (idx < items.lastIndex) idx++ else onDismiss()
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White),
-                            modifier = Modifier.weight(1.3f).height(42.dp)
-                        ) {
-                            Text(
-                                if (idx < items.lastIndex) "Xong → Ảnh sau" else "Lưu & Hoàn tất",
-                                fontSize = 13.sp, fontWeight = FontWeight.Bold
-                            )
+                        OutlinedButton(onClick = { saveCurrent(); if (idx > 0) idx-- }, enabled = idx > 0, modifier = Modifier.weight(0.9f).height(42.dp)) { Icon(Icons.Default.ChevronLeft, null, Modifier.size(18.dp)); Text("Trước", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
+                        Button(onClick = {
+                            when {
+                                !hasCode -> { activeStep = 0; warnMsg = "Thiếu Mã hàng!" }
+                                !hasQty -> { activeStep = 1; warnMsg = "Thiếu Số lượng!" }
+                                else -> { warnMsg = null; saveCurrent(); if (idx < pendingIds.lastIndex) idx++ else onDismiss() }
+                            }
+                        }, colors = ButtonDefaults.buttonColors(containerColor = if (canProceed) Color(0xFF1565C0) else Color(0xFF616161), contentColor = Color.White), modifier = Modifier.weight(1.3f).height(42.dp)) {
+                            Text(when { !hasCode -> "Nhập Mã hàng *"; !hasQty -> "Nhập Số lượng *"; idx < pendingIds.lastIndex -> "Xong → Ảnh sau"; else -> "Lưu & Hoàn tất" }, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         }
     }
-
-    if (showStamp && !cur.photoPath.isNullOrBlank()) {
-        val label = if (values[1].isNotBlank()) "${values[0].trim()} • SL: ${values[1].trim()}" else values[0].trim()
-        PhotoStampPreviewDialog(
-            path = cur.photoPath, code = label, initialNote = "", skipLabel = "Hủy",
-            onConfirm = { lines, xf, yf, note ->
-                showStamp = false
-                scope.launch(Dispatchers.IO) {
-                    PhotoStampHelper.ensurePortrait(cur.photoPath)
-                    PhotoStampHelper.stampPhoto(cur.photoPath, lines, xf, yf)
-                    withContext(Dispatchers.Main) {
-                        if (note.isNotBlank()) {
-                            values[2] = if (values[2].isBlank()) note.trim() else "${values[2].trim()}\n${note.trim()}"
-                            saveCurrent()
-                        }
-                        ocrBoxes = emptyList()
-                        imgVer++
-                        onPhotoModified()
-                    }
-                }
-            },
-            onSkipStamp = { showStamp = false }
-        )
+    cur.photoPath?.takeIf { showStamp && it.isNotBlank() }?.let { sp ->
+        PhotoStampPreviewDialog(path = sp, code = if (values[1].isNotBlank()) "${values[0].trim()} • SL: ${values[1].trim()}" else values[0].trim(), initialNote = "", skipLabel = "Hủy", onConfirm = { lines, xf, yf, note ->
+            showStamp = false
+            scope.launch(Dispatchers.IO) {
+                PhotoStampHelper.ensurePortrait(sp); PhotoStampHelper.stampPhoto(sp, lines, xf, yf)
+                withContext(Dispatchers.Main) { if (note.isNotBlank()) { values[2] = if (values[2].isBlank()) note.trim() else "${values[2].trim()}\n${note.trim()}"; saveCurrent() }; boxCache.remove(cur.id); ocrBoxes = emptyList(); imgVer++; onPhotoModified() }
+            }
+        }, onSkipStamp = { showStamp = false })
     }
 }

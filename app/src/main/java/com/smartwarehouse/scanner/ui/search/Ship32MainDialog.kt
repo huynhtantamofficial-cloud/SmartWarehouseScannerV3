@@ -325,12 +325,12 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                         }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
-                            onClick = { ocrStartIdx = 0 },
+                            onClick = { if (pallet.items.none { it.code.isBlank() || it.qty.isBlank() }) msg = "Đã đủ Mã & SL tất cả mục!" else ocrStartIdx = 0 },
                             enabled = pallet.items.isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B), contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1.3f).height(38.dp)
-                        ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("OCR 2 màn hình", fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(pallet.items.count { it.code.isBlank() || it.qty.isBlank() }.let { r -> if (r > 0) "OCR ($r chưa xong)" else "OCR: Xong ✓" }, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                         OutlinedButton(
                             onClick = {
                                 val f = buildPalletXlsx()
