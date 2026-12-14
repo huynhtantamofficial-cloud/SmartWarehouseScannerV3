@@ -10,8 +10,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
-import android.net.Uri
-import android.view.Surface
+import android.view.ViewGroup
 import android.view.TextureView
 import android.webkit.*
 import androidx.activity.compose.BackHandler
@@ -33,12 +32,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,7 +90,7 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
     val filtered = remember(movies, query) { movies.filter { it.matchesQuery(query) } }
 
     Dialog(
-        onDismissRequest = { if (activePlayerMovie == null) onDismiss() },
+        onDismissRequest = { if (activePlayerMovie != null) activePlayerMovie = null else onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -750,7 +751,9 @@ private fun FullScreenTextureVideoPlayer(
         )
     }
 
+    val hostView = LocalView.current
     val mediaPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
+    val surfaceHolder = remember { arrayOfNulls<android.view.Surface>(1) }
     val textureViewHolder = remember { arrayOfNulls<TextureView>(1) }
     val videoSizeHolder = remember { intArrayOf(0, 0) }
     val isPreparedHolder = remember { booleanArrayOf(false) }
@@ -779,6 +782,11 @@ private fun FullScreenTextureVideoPlayer(
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
+        val win = (hostView.parent as? DialogWindowProvider)?.window
+        win?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        delay(180L)
+        win?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        textureViewHolder[0]?.let { applyVideoAspectMatrix(it, videoSizeHolder[0], videoSizeHolder[1]) }
     }
 
     fun persistNow() {
@@ -802,6 +810,8 @@ private fun FullScreenTextureVideoPlayer(
             runCatching { mediaPlayerHolder[0]?.stop() }
             runCatching { mediaPlayerHolder[0]?.release() }
             mediaPlayerHolder[0] = null
+            runCatching { surfaceHolder[0]?.release() }
+            surfaceHolder[0] = null
         }
     }
 
@@ -862,9 +872,10 @@ private fun FullScreenTextureVideoPlayer(
             modifier = Modifier.fillMaxSize(),
             factory = { context ->
                 TextureView(context).apply {
-                    textureViewHolder[0] = this
+                    val tv = this
+                    textureViewHolder[0] = tv
                     addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        applyVideoAspectMatrix(this, videoSizeHolder[0], videoSizeHolder[1])
+                        applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1])
                     }
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
@@ -875,19 +886,22 @@ private fun FullScreenTextureVideoPlayer(
                             }
                             runCatching {
                                 mediaPlayerHolder[0]?.release()
+                                surfaceHolder[0]?.release()
+                                val videoSurface = android.view.Surface(st)
+                                surfaceHolder[0] = videoSurface
                                 val mp = MediaPlayer().apply {
                                     setDataSource(context, playableUri)
-                                    setSurface(Surface(st))
+                                    setSurface(videoSurface)
                                     setOnVideoSizeChangedListener { _, vw, vh ->
                                         videoSizeHolder[0] = vw
                                         videoSizeHolder[1] = vh
-                                        applyVideoAspectMatrix(this@apply, vw, vh)
+                                        applyVideoAspectMatrix(tv, vw, vh)
                                     }
                                     setOnPreparedListener { readyMp ->
                                         isPreparedHolder[0] = true
                                         val dur = readyMp.duration.toLong()
                                         if (dur > 0L) totalDurMs = dur
-                                        applyVideoAspectMatrix(this@apply, readyMp.videoWidth, readyMp.videoHeight)
+                                        applyVideoAspectMatrix(tv, readyMp.videoWidth, readyMp.videoHeight)
                                         val startAt = (if (movie.isCompleted()) 0L else (currentPosMs - 2000L)).coerceAtLeast(0L)
                                         if (startAt > 0L) {
                                             readyMp.seekTo(startAt.toInt())
@@ -917,7 +931,7 @@ private fun FullScreenTextureVideoPlayer(
                         }
 
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                            applyVideoAspectMatrix(this@apply, videoSizeHolder[0], videoSizeHolder[1])
+                            applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1])
                         }
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
@@ -925,6 +939,8 @@ private fun FullScreenTextureVideoPlayer(
                             isPreparedHolder[0] = false
                             runCatching { mediaPlayerHolder[0]?.release() }
                             mediaPlayerHolder[0] = null
+                            runCatching { surfaceHolder[0]?.release() }
+                            surfaceHolder[0] = null
                             return true
                         }
 

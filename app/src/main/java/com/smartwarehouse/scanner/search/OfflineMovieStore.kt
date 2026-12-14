@@ -1,6 +1,5 @@
 package com.smartwarehouse.scanner.search
 
-import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -45,10 +44,6 @@ data class OfflineMovieItem(
     val lastWatchedAtMs: Long = 0L
 ) {
     fun resolvePlayableUri(ctx: Context): Uri? {
-        if (localPath.isNotBlank()) {
-            val f = File(localPath)
-            if (f.exists() && f.length() > 0L) return Uri.fromFile(f)
-        }
         if (contentUri.isNotBlank()) {
             val u = runCatching { Uri.parse(contentUri) }.getOrNull()
             if (u != null) {
@@ -57,6 +52,10 @@ data class OfflineMovieItem(
                 }.getOrDefault(false)
                 if (ok) return u
             }
+        }
+        if (localPath.isNotBlank()) {
+            val f = File(localPath)
+            if (f.exists() && f.length() > 0L) return Uri.fromFile(f)
         }
         return null
     }
@@ -233,6 +232,7 @@ object OfflineMovieStore {
         val cleanupOnFail: () -> Unit
     )
 
+    @Suppress("DEPRECATION")
     private fun openPublicDownloadTarget(ctx: Context, fileName: String, mimeType: String): PublicOutputTarget {
         val safeName = fileName.replace(Regex("[^A-Za-z0-9._\\- ]"), "_").trim().ifBlank { "video_${System.currentTimeMillis()}.mp4" }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -252,7 +252,7 @@ object OfflineMovieStore {
             ).absolutePath
             return PublicOutputTarget(
                 contentUri = uri,
-                filePath = if (File(expectedPublicPath).exists()) expectedPublicPath else expectedPublicPath,
+                filePath = expectedPublicPath,
                 outputStream = os,
                 markComplete = {
                     val doneCv = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
@@ -305,7 +305,7 @@ object OfflineMovieStore {
                 continue
             }
 
-            onStatus("Đang chuyển [${f.name}] ra bộ nhớ ngoài Download/$PUBLIC_SUBFOLDER...")
+            withContext(Dispatchers.Main) { onStatus("Đang chuyển [${f.name}] ra bộ nhớ ngoài Download/$PUBLIC_SUBFOLDER...") }
             val mime = when (f.extension.lowercase()) {
                 "mkv" -> "video/x-matroska"
                 "webm" -> "video/webm"
