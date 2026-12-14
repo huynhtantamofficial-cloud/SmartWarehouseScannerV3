@@ -1,4 +1,5 @@
 package com.smartwarehouse.scanner.ui.warehouse
+import com.smartwarehouse.scanner.salary.SalaryMainDialog
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -55,7 +56,7 @@ fun ZoneListScreen(
                     }
                     IconButton(onClick = onOpenGlobalSearch) { Icon(Icons.Default.Search, "Tìm") }
                     IconButton(onClick = onOpenHistory) { Icon(Icons.Default.History, "Lịch sử") }
-                    IconButton(onClick = onOpenBackup) { Icon(Icons.Default.Backup, "Sao lưu") }
+                    var showSalary by remember { mutableStateOf(false) }; if (showSalary) SalaryMainDialog(onDismiss = { showSalary = false }); IconButton(onClick = { showSalary = true }) { Icon(Icons.Default.Payments, "Tính lương") }; IconButton(onClick = onOpenBackup) { Icon(Icons.Default.Backup, "Sao lưu") }
                     IconButton(onClick = onOpenSettings) { Icon(Icons.Default.Settings, "Cài đặt") }
                 }
             )
