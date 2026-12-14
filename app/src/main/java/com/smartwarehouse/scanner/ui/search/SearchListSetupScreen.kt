@@ -1,4 +1,6 @@
 package com.smartwarehouse.scanner.ui.search
+import com.smartwarehouse.scanner.salary.SalaryMainDialog
+import androidx.compose.material.icons.filled.Payments
 
 import android.content.*
 import android.graphics.BitmapFactory
@@ -186,7 +188,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 actions = {
                     IconButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
                     IconButton(onClick = { showManualAdd = !showManualAdd }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
-                    IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
+                    var showSalary by remember { mutableStateOf(false) }; if (showSalary) SalaryMainDialog(onDismiss = { showSalary = false }); IconButton(onClick = { showSalary = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Payments, "Tính lương") }; IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
                     if (session.isActive) {
                         IconButton(onClick = { showInputBox = !showInputBox }, modifier = Modifier.size(36.dp)) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
                         IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Share, "Xuất báo cáo") }
