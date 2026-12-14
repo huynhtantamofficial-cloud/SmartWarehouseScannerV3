@@ -38,36 +38,60 @@ object TelegramSyncManager {
         }
     }
 
-    private data class PendingPhotoTask(
-        val code: String,
-        val description: String,
-        val photoIndex: Int,
-        val totalPhotos: Int,
-        val photo: MaterialPhotoEntry
-    )
+    private sealed interface SyncTask {
+        val displayTitle: String
+        data class MaterialTask(
+            val code: String,
+            val description: String,
+            val photoIndex: Int,
+            val totalPhotos: Int,
+            val photo: MaterialPhotoEntry
+        ) : SyncTask {
+            override val displayTitle: String get() = "$code (${photo.label})"
+        }
+
+        data class ContainerSignTask(
+            val entry: ContainerSignEntry,
+            val photoIndex: Int,
+            val totalPhotos: Int,
+            val photo: ContainerSignPhoto
+        ) : SyncTask {
+            override val displayTitle: String get() = "Công ${entry.containerNo.ifBlank { "?" }} (${photoIndex}/${totalPhotos})"
+        }
+    }
 
     private suspend fun runBatch(ctx: Context) = coroutineScope {
         val tasks = synchronized(dbLock) {
-            MaterialInfoStore.loadAll(ctx).flatMap { item ->
+            val matTasks = MaterialInfoStore.loadAll(ctx).flatMap { item ->
                 item.photos.mapIndexedNotNull { idx, p ->
-                    if (p.needsSync()) PendingPhotoTask(item.code, item.description, idx + 1, item.photos.size, p) else null
+                    if (p.needsSync()) SyncTask.MaterialTask(item.code, item.description, idx + 1, item.photos.size, p) else null
                 }
             }
+            val signTasks = ContainerSignStore.loadAll(ctx).flatMap { entry ->
+                entry.photos.mapIndexedNotNull { idx, p ->
+                    if (p.needsSync()) SyncTask.ContainerSignTask(entry, idx + 1, entry.photos.size, p) else null
+                }
+            }
+            matTasks + signTasks
         }
         if (tasks.isEmpty()) return@coroutineScope
         val total = tasks.size
         val done = AtomicInteger(0); val ok = AtomicInteger(0); val fail = AtomicInteger(0)
         val sem = Semaphore(2)
-        _state.update { it.copy(isSyncing = true, status = "Đang đẩy ảnh gốc lên Telegram (0/$total)...") }
+        _state.update { it.copy(isSyncing = true, status = "Đang đẩy ảnh lên Telegram (0/$total)...") }
         tasks.map { task ->
             async {
                 sem.withPermit {
-                    if (uploadOnePhoto(ctx, task)) ok.incrementAndGet() else fail.incrementAndGet()
+                    val success = when (task) {
+                        is SyncTask.MaterialTask -> uploadMaterialPhoto(ctx, task)
+                        is SyncTask.ContainerSignTask -> uploadContainerSignPhoto(ctx, task)
+                    }
+                    if (success) ok.incrementAndGet() else fail.incrementAndGet()
                     val d = done.incrementAndGet()
                     _state.update {
                         it.copy(
                             isSyncing = true,
-                            status = "Đẩy gốc ($d/$total): ${task.code} (${task.photo.label})",
+                            status = "Đẩy Telegram ($d/$total): ${task.displayTitle}",
                             version = it.version + 1
                         )
                     }
@@ -78,7 +102,7 @@ object TelegramSyncManager {
         _state.update { it.copy(isSyncing = false, status = msg, version = it.version + 1) }
     }
 
-    private fun uploadOnePhoto(ctx: Context, task: PendingPhotoTask): Boolean = runCatching {
+    private fun uploadMaterialPhoto(ctx: Context, task: SyncTask.MaterialTask): Boolean = runCatching {
         val srcPath = task.photo.photoPath ?: return false
         val srcFile = File(srcPath)
         if (!srcFile.exists() || srcFile.length() <= 0L) return false
@@ -90,7 +114,6 @@ object TelegramSyncManager {
         }
         val upload = CloudVaultManager.uploadOriginalPhoto(ctx, srcFile, caption).getOrThrow()
 
-        // Nén ảnh trên app thành bản xem trước siêu nhẹ (~30-50 KB) để app nhẹ và backup gọn
         val thumbFile = File(MaterialInfoStore.photoDir(ctx), "thumb_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
         val thumbOk = TelegramImageHelper.createThumbnail(srcFile, thumbFile, maxSizePx = 420, quality = 68).isSuccess
         val finalPath = if (thumbOk) {
@@ -118,6 +141,50 @@ object TelegramSyncManager {
             val updatedItem = cur.copy(photos = updatedPhotos)
             MaterialInfoStore.saveAll(ctx, (all.filterNot { it.code.equals(task.code, ignoreCase = true) } + updatedItem).sortedBy { it.code.uppercase() })
         }
+        true
+    }.getOrDefault(false)
+
+    private fun uploadContainerSignPhoto(ctx: Context, task: SyncTask.ContainerSignTask): Boolean = runCatching {
+        val srcPath = task.photo.photoPath ?: return false
+        val srcFile = File(srcPath)
+        if (!srcFile.exists() || srcFile.length() <= 0L) return false
+        val origBytes = srcFile.length()
+        val e = task.entry
+        val statusTag = if (e.isSigned) "ĐÃ KÝ ✓" else "CHƯA KÝ (Lấy trước)"
+        val caption = buildString {
+            append("✍️ KÝ LIST CÔNG • Công: ${e.containerNo.ifBlank { "Chưa ghi" }}\n")
+            append("📌 Trạng thái: $statusTag • Ảnh ${task.photoIndex}/${task.totalPhotos}")
+            if (e.materialCode.isNotBlank()) append("\n📦 Mã hàng: ${e.materialCode}")
+            if (e.note.isNotBlank()) append("\n📝 Ghi chú: ${e.note}")
+        }
+        val upload = CloudVaultManager.uploadOriginalPhoto(ctx, srcFile, caption).getOrThrow()
+
+        // Giữ bản xem trước nét cao (1280px, ~120 KB) để chia sẻ hàng loạt qua Zalo cực nhanh và rõ chữ tem
+        val previewFile = File(ContainerSignStore.photoDir(ctx), "cs_prev_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
+        val prevOk = TelegramImageHelper.createThumbnail(srcFile, previewFile, maxSizePx = 1280, quality = 78).isSuccess
+        val finalPath = if (prevOk) {
+            if (srcFile.absolutePath != previewFile.absolutePath) srcFile.delete()
+            previewFile.absolutePath
+        } else {
+            if (previewFile.exists()) previewFile.delete()
+            srcFile.absolutePath
+        }
+
+        val all = ContainerSignStore.loadAll(ctx)
+        val cur = all.firstOrNull { it.id == e.id } ?: return true
+        val updatedPhotos = cur.photos.map { p ->
+            if (p.id == task.photo.id && p.photoPath == srcPath) {
+                p.copy(
+                    photoPath = finalPath,
+                    telegramFileId = upload.fileId,
+                    telegramMessageId = upload.messageId,
+                    originalSizeBytes = origBytes,
+                    isThumbnailOnly = false
+                )
+            } else p
+        }
+        val next = all.map { if (it.id == cur.id) cur.copy(photos = updatedPhotos) else it }
+        ContainerSignStore.saveAll(ctx, next)
         true
     }.getOrDefault(false)
 }

@@ -48,12 +48,15 @@ object FullAppBackup {
         val items = MaterialInfoStore.loadAll(ctx)
         val totalPhotos = items.sumOf { it.photoCount }
         val syncedPhotos = items.sumOf { it.syncedPhotoCount() }
+        val signEntries = ContainerSignStore.loadAll(ctx)
+        val unsignedCnt = signEntries.count { !it.isSigned }
         val ts = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
         val sizeMb = String.format(Locale.US, "%.2f MB", zipFile.length() / (1024.0 * 1024.0))
         val caption = buildString {
             append("🛡️ BACKUP TOÀN BỘ APP SMART WAREHOUSE\n")
             append("🕒 Thời gian: $ts\n")
             append("📦 Thư viện liệu: ${items.size} mã ($syncedPhotos/$totalPhotos ảnh gốc trên Telegram)\n")
+            append("✍️ Ký list công: ${signEntries.size} mục ($unsignedCnt chưa ký)\n")
             append("💾 Dung lượng gói: $sizeMb\n")
             append("ℹ️ Khôi phục file .zip này trên máy mới là dùng lại toàn bộ dữ liệu + Bot Telegram ngay.")
         }

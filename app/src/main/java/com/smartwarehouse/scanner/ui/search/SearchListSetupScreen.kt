@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -215,38 +215,48 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
-                    selected = !showShip32 && !showMatLib && !showExcelLookup && !showHistory,
-                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = false },
+                    selected = !showShip32 && !showContainerSign && !showMatLib && !showExcelLookup && !showHistory,
+                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false },
                     icon = { Icon(Icons.Default.PlaylistAddCheck, "Tìm liệu") },
-                    label = { Text("Tìm liệu", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text("Tìm liệu", fontSize = 10.sp, maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = showShip32,
-                    onClick = { showMatLib = false; showExcelLookup = false; showHistory = false; showShip32 = true },
+                    onClick = { showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false; showShip32 = true },
                     icon = { Icon(Icons.Default.LocalShipping, "Gửi 32") },
-                    label = { Text("Gửi 32", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text("Gửi 32", fontSize = 10.sp, maxLines = 1, softWrap = false) }
+                )
+                NavigationBarItem(
+                    selected = showContainerSign,
+                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = false; showContainerSign = true },
+                    icon = {
+                        BadgedBox(badge = { if (unsignedSignCount > 0) Badge { Text("$unsignedSignCount") } }) {
+                            Icon(Icons.Default.FactCheck, "Ký list công")
+                        }
+                    },
+                    label = { Text("Ký công", fontSize = 10.sp, maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = showMatLib,
-                    onClick = { showShip32 = false; showExcelLookup = false; showHistory = false; showMatLib = true },
+                    onClick = { showShip32 = false; showContainerSign = false; showExcelLookup = false; showHistory = false; showMatLib = true },
                     icon = { Icon(Icons.Default.Inventory2, "TT Liệu") },
-                    label = { Text("TT Liệu", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text("TT Liệu", fontSize = 10.sp, maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = showExcelLookup,
-                    onClick = { showShip32 = false; showMatLib = false; showHistory = false; showExcelLookup = true },
+                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showHistory = false; showExcelLookup = true },
                     icon = { Icon(Icons.Default.TableChart, "Excel") },
-                    label = { Text("Excel", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text("Excel", fontSize = 10.sp, maxLines = 1, softWrap = false) }
                 )
                 NavigationBarItem(
                     selected = showHistory,
-                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = true },
+                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = true },
                     icon = {
                         BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) {
                             Icon(Icons.Default.History, "Lịch sử")
                         }
                     },
-                    label = { Text("Lịch sử", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    label = { Text("Lịch sử", fontSize = 10.sp, maxLines = 1, softWrap = false) }
                 )
             }
         }
@@ -440,6 +450,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     if (showMatLib) { MaterialInfoLibraryDialog(onChanged = { matVer++ }, onDismiss = { showMatLib = false }) }
     promptMatCode?.let { mc -> EditMaterialInfoDialog(initialCode = mc, lockCode = true, dismissLabel = "Bỏ qua", onSaved = { matVer++; noticeMsg = "Đã lưu thông tin liệu [$mc]"; promptMatCode = null }, onDismiss = { promptMatCode = null }) }
     if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
+    if (showContainerSign) { ContainerSignDialog(onDismiss = { showContainerSign = false }) }
     if (showExcelLookup) { ExcelLookupDialog(onAddCode = { c, n -> vm.addManualItem(ctx, c, n, null, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showInputBox = false }, onDismiss = { showExcelLookup = false }) }
     if (showHistory) {
         DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, { vm.copyUnfoundFromHistory(it, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showHistory = false; showInputBox = false; noticeMsg = "Đã chép mã chưa xong từ ${it.dateLabel}!" }, vm::deleteHistory)
