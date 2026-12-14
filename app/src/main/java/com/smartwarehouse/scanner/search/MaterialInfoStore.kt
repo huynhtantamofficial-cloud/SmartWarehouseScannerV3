@@ -5,32 +5,84 @@ import android.net.Uri
 import org.json.*
 import java.io.*
 import java.util.Locale
-import java.util.zip.*
+
+data class MaterialPhotoEntry(
+    val id: String = "mp_${System.currentTimeMillis()}_${(100..999).random()}",
+    val label: String = "",
+    val photoPath: String? = null,
+    val telegramFileId: String? = null,
+    val telegramMessageId: Long? = null,
+    val originalSizeBytes: Long = 0L,
+    val isThumbnailOnly: Boolean = false,
+    val addedAtMs: Long = System.currentTimeMillis()
+) {
+    fun hasLocalFile(): Boolean = !photoPath.isNullOrBlank() && File(photoPath).exists()
+    fun isSynced(): Boolean = !telegramFileId.isNullOrBlank()
+    fun needsSync(): Boolean = hasLocalFile() && !isSynced()
+    fun hasAnyPhoto(): Boolean = hasLocalFile() || isSynced()
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("id", id)
+        if (label.isNotBlank()) put("label", label)
+        if (!photoPath.isNullOrBlank()) put("photoPath", photoPath)
+        if (!telegramFileId.isNullOrBlank()) put("telegramFileId", telegramFileId)
+        if (telegramMessageId != null && telegramMessageId > 0L) put("telegramMessageId", telegramMessageId)
+        if (originalSizeBytes > 0L) put("originalSizeBytes", originalSizeBytes)
+        put("isThumbnailOnly", isThumbnailOnly)
+        put("addedAtMs", addedAtMs)
+    }
+
+    companion object {
+        fun fromJson(o: JSONObject): MaterialPhotoEntry = MaterialPhotoEntry(
+            id = o.optString("id").ifBlank { "mp_${System.nanoTime()}" },
+            label = o.optString("label", ""),
+            photoPath = o.optString("photoPath").ifBlank { null },
+            telegramFileId = o.optString("telegramFileId").ifBlank { null },
+            telegramMessageId = if (o.has("telegramMessageId") && !o.isNull("telegramMessageId")) o.optLong("telegramMessageId").takeIf { it > 0L } else null,
+            originalSizeBytes = o.optLong("originalSizeBytes", 0L),
+            isThumbnailOnly = o.optBoolean("isThumbnailOnly", false),
+            addedAtMs = o.optLong("addedAtMs", System.currentTimeMillis())
+        )
+    }
+}
 
 data class MaterialInfoItem(
     val code: String,
     val description: String = "",
-    val photoPath: String? = null,
-    val updatedAtMs: Long = System.currentTimeMillis(),
-    val telegramFileId: String? = null,
-    val telegramMessageId: Long? = null,
-    val originalSizeBytes: Long = 0L,
-    val isThumbnailOnly: Boolean = false
+    val photos: List<MaterialPhotoEntry> = emptyList(),
+    val updatedAtMs: Long = System.currentTimeMillis()
 ) {
+    val photoPath: String?
+        get() = photos.firstOrNull { !it.photoPath.isNullOrBlank() }?.photoPath
+
+    val telegramFileId: String?
+        get() = photos.firstOrNull { !it.telegramFileId.isNullOrBlank() }?.telegramFileId
+
+    val telegramMessageId: Long?
+        get() = photos.firstOrNull { (it.telegramMessageId ?: 0L) > 0L }?.telegramMessageId
+
+    val isThumbnailOnly: Boolean
+        get() = photos.isNotEmpty() && photos.all { it.isThumbnailOnly }
+
+    val photoCount: Int
+        get() = photos.count { it.hasAnyPhoto() }
+
     fun dateKey(): String = ship32Fmt(updatedAtMs, "yyyy-MM-dd")
     fun dateLabel(): String = ship32Fmt(updatedAtMs, "dd/MM/yyyy HH:mm")
-    fun isSynced(): Boolean = !telegramFileId.isNullOrBlank()
-    fun needsSync(): Boolean = !photoPath.isNullOrBlank() && File(photoPath).exists() && !isSynced()
-    fun hasAnyPhoto(): Boolean = (!photoPath.isNullOrBlank() && File(photoPath).exists()) || isSynced()
+    fun hasAnyPhoto(): Boolean = photos.any { it.hasAnyPhoto() }
+    fun needsSync(): Boolean = photos.any { it.needsSync() }
+    fun isSynced(): Boolean = photos.any { it.hasAnyPhoto() } && photos.all { !it.hasAnyPhoto() || it.isSynced() }
+    fun syncedPhotoCount(): Int = photos.count { it.isSynced() }
+    fun pendingPhotoCount(): Int = photos.count { it.needsSync() }
+
     fun matchesQuery(query: String): Boolean {
         val toks = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (toks.isEmpty()) return true
-        val blob = "$code$description".lowercase()
+        val labels = photos.joinToString(" ") { it.label }
+        val blob = "$code $description $labels".lowercase()
         return toks.all { blob.contains(it) }
     }
 }
-
-data class BackupEstimate(val totalItems: Int, val totalPhotos: Int, val totalBytes: Long, val unknownCount: Int)
 
 object MaterialInfoStore {
     private fun dbFile(ctx: Context) = File(ctx.filesDir, "material_info_db.json")
@@ -64,31 +116,48 @@ object MaterialInfoStore {
         val arr = JSONArray(f.readText())
         (0 until arr.length()).map { i ->
             val o = arr.getJSONObject(i)
+            val photosArr = o.optJSONArray("photos")
+            val photosList = if (photosArr != null) {
+                (0 until photosArr.length()).map { j -> MaterialPhotoEntry.fromJson(photosArr.getJSONObject(j)) }
+            } else {
+                // Tự động chuyển đổi dữ liệu 1 ảnh cũ sang danh sách nhiều ảnh
+                val legacyPath = o.optString("photoPath").ifBlank { null }
+                val legacyFileId = o.optString("telegramFileId").ifBlank { null }
+                val legacyMsgId = if (o.has("telegramMessageId") && !o.isNull("telegramMessageId")) o.optLong("telegramMessageId").takeIf { it > 0L } else null
+                if (!legacyPath.isNullOrBlank() || !legacyFileId.isNullOrBlank()) {
+                    listOf(
+                        MaterialPhotoEntry(
+                            id = "legacy_${o.optString("code")}",
+                            label = "Ảnh 1",
+                            photoPath = legacyPath,
+                            telegramFileId = legacyFileId,
+                            telegramMessageId = legacyMsgId,
+                            originalSizeBytes = o.optLong("originalSizeBytes", 0L),
+                            isThumbnailOnly = o.optBoolean("isThumbnailOnly", false),
+                            addedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())
+                        )
+                    )
+                } else emptyList()
+            }
             MaterialInfoItem(
                 code = o.optString("code"),
                 description = o.optString("description"),
-                photoPath = o.optString("photoPath").ifBlank { null },
-                updatedAtMs = o.optLong("updatedAtMs"),
-                telegramFileId = o.optString("telegramFileId").ifBlank { null },
-                telegramMessageId = if (o.has("telegramMessageId") && !o.isNull("telegramMessageId")) o.optLong("telegramMessageId").takeIf { it > 0L } else null,
-                originalSizeBytes = o.optLong("originalSizeBytes", 0L),
-                isThumbnailOnly = o.optBoolean("isThumbnailOnly", false)
+                photos = photosList,
+                updatedAtMs = o.optLong("updatedAtMs", System.currentTimeMillis())
             )
         }.sortedBy { it.code.uppercase() }
     }.getOrDefault(emptyList())
 
     fun saveAll(ctx: Context, items: List<MaterialInfoItem>) {
         val arr = JSONArray()
-        items.forEach {
+        items.forEach { item ->
             val o = JSONObject()
-                .put("code", it.code)
-                .put("description", it.description)
-                .put("updatedAtMs", it.updatedAtMs)
-                .put("isThumbnailOnly", it.isThumbnailOnly)
-            if (!it.photoPath.isNullOrBlank()) o.put("photoPath", it.photoPath)
-            if (!it.telegramFileId.isNullOrBlank()) o.put("telegramFileId", it.telegramFileId)
-            if (it.telegramMessageId != null && it.telegramMessageId > 0L) o.put("telegramMessageId", it.telegramMessageId)
-            if (it.originalSizeBytes > 0L) o.put("originalSizeBytes", it.originalSizeBytes)
+                .put("code", item.code)
+                .put("description", item.description)
+                .put("updatedAtMs", item.updatedAtMs)
+            val pArr = JSONArray()
+            item.photos.forEach { pArr.put(it.toJson()) }
+            o.put("photos", pArr)
             arr.put(o)
         }
         dbFile(ctx).writeText(arr.toString())
@@ -97,23 +166,48 @@ object MaterialInfoStore {
     fun getByCode(ctx: Context, code: String): MaterialInfoItem? =
         loadAll(ctx).firstOrNull { it.code.equals(code.trim(), ignoreCase = true) }
 
-    fun upsert(ctx: Context, item: MaterialInfoItem): List<MaterialInfoItem> {
-        val cleanCode = item.code.trim()
+    fun upsertWithPhotos(
+        ctx: Context,
+        code: String,
+        description: String,
+        newPhotos: List<MaterialPhotoEntry>
+    ): List<MaterialInfoItem> {
+        val cleanCode = code.trim()
         if (cleanCode.isEmpty()) return loadAll(ctx)
         val all = loadAll(ctx)
         val old = all.firstOrNull { it.code.equals(cleanCode, ignoreCase = true) }
-        val photoChanged = old?.photoPath != item.photoPath
-        if (photoChanged) {
-            old?.photoPath?.let { File(it).delete() }
-            TelegramSyncManager.deleteRemoteAsync(ctx, old?.telegramMessageId)
+        val oldById = old?.photos?.associateBy { it.id }.orEmpty()
+
+        val keptIds = newPhotos.map { it.id }.toSet()
+        // Xóa file cục bộ và thu hồi trên Telegram đối với các tấm ảnh đã bị người dùng xóa khỏi danh sách
+        old?.photos?.forEach { prev ->
+            if (prev.id !in keptIds) {
+                prev.photoPath?.let { File(it).delete() }
+                TelegramSyncManager.deleteRemoteAsync(ctx, prev.telegramMessageId)
+            }
         }
-        val saved = item.copy(
+
+        val normalizedPhotos = newPhotos.mapIndexed { index, entry ->
+            val prev = oldById[entry.id]
+            val pathChanged = prev == null || prev.photoPath != entry.photoPath
+            if (pathChanged && prev != null) {
+                prev.photoPath?.let { File(it).delete() }
+                TelegramSyncManager.deleteRemoteAsync(ctx, prev.telegramMessageId)
+            }
+            val localLen = entry.photoPath?.let { p -> File(p).takeIf { it.exists() }?.length() } ?: 0L
+            entry.copy(
+                label = entry.label.trim().ifBlank { "Ảnh ${index + 1}" },
+                telegramFileId = if (pathChanged) entry.telegramFileId else (entry.telegramFileId ?: prev?.telegramFileId),
+                telegramMessageId = if (pathChanged) entry.telegramMessageId else (entry.telegramMessageId ?: prev?.telegramMessageId),
+                originalSizeBytes = if (pathChanged) localLen else (entry.originalSizeBytes.takeIf { it > 0L } ?: prev?.originalSizeBytes ?: localLen),
+                isThumbnailOnly = if (pathChanged) entry.isThumbnailOnly else (entry.isThumbnailOnly || (prev?.isThumbnailOnly == true))
+            )
+        }
+
+        val saved = MaterialInfoItem(
             code = cleanCode,
-            description = item.description.trim(),
-            telegramFileId = if (photoChanged) item.telegramFileId else (item.telegramFileId ?: old?.telegramFileId),
-            telegramMessageId = if (photoChanged) item.telegramMessageId else (item.telegramMessageId ?: old?.telegramMessageId),
-            originalSizeBytes = if (photoChanged) (item.photoPath?.let { File(it).length() } ?: 0L) else (old?.originalSizeBytes ?: 0L),
-            isThumbnailOnly = if (photoChanged) item.isThumbnailOnly else (item.isThumbnailOnly || (old?.isThumbnailOnly == true)),
+            description = description.trim(),
+            photos = normalizedPhotos,
             updatedAtMs = System.currentTimeMillis()
         )
         return (all.filterNot { it.code.equals(cleanCode, ignoreCase = true) } + saved)
@@ -123,80 +217,35 @@ object MaterialInfoStore {
     fun delete(ctx: Context, code: String): List<MaterialInfoItem> {
         val all = loadAll(ctx)
         val target = all.firstOrNull { it.code.equals(code, ignoreCase = true) }
-        target?.photoPath?.let { File(it).delete() }
-        TelegramSyncManager.deleteRemoteAsync(ctx, target?.telegramMessageId)
+        target?.photos?.forEach { p ->
+            p.photoPath?.let { File(it).delete() }
+            TelegramSyncManager.deleteRemoteAsync(ctx, p.telegramMessageId)
+        }
         return all.filterNot { it.code.equals(code, ignoreCase = true) }.also { saveAll(ctx, it) }
     }
 
-    fun getOriginalPhotoForZoom(ctx: Context, item: MaterialInfoItem): Result<File> = runCatching {
-        val local = item.photoPath?.let { File(it) }
-        if (!item.isThumbnailOnly && local != null && local.exists() && local.length() > 0L) return@runCatching local
-        val fileId = item.telegramFileId
+    fun getOriginalPhotoForZoom(ctx: Context, code: String, photo: MaterialPhotoEntry): Result<File> = runCatching {
+        val local = photo.photoPath?.let { File(it) }
+        if (!photo.isThumbnailOnly && local != null && local.exists() && local.length() > 0L) return@runCatching local
+        val fileId = photo.telegramFileId
         if (fileId.isNullOrBlank()) {
             if (local != null && local.exists()) return@runCatching local
             error("Không có ảnh gốc để xem")
         }
-        val safeCode = item.code.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val cacheFile = File(TelegramImageHelper.zoomCacheDir(ctx), "zoom_${safeCode}_${fileId.takeLast(8)}.jpg")
+        val safeCode = code.replace(Regex("[^A-Za-z0-9_-]"), "_")
+        val cacheFile = File(TelegramImageHelper.zoomCacheDir(ctx), "zoom_${safeCode}_${photo.id.takeLast(6)}_${fileId.takeLast(8)}.jpg")
         if (cacheFile.exists() && cacheFile.length() > 0L) return@runCatching cacheFile
-        TelegramBotClient.downloadImageByFileId(TelegramConfig.getBotToken(ctx), fileId, cacheFile).getOrThrow()
+        CloudVaultManager.downloadOriginalPhoto(ctx, fileId, cacheFile).getOrThrow()
     }
 
-    fun estimateBackupSize(ctx: Context): BackupEstimate {
-        val items = loadAll(ctx).toMutableList()
-        val token = TelegramConfig.getBotToken(ctx)
-        var totalBytes = dbFile(ctx).takeIf { it.exists() }?.length() ?: 0L
-        var photos = 0; var unknown = 0; var changed = false
-        for (i in items.indices) {
-            val it = items[i]
-            if (!it.hasAnyPhoto()) continue
-            photos++
-            val local = it.photoPath?.let { p -> File(p) }
-            if (!it.isThumbnailOnly && local != null && local.exists()) {
-                totalBytes += local.length()
-            } else if (it.originalSizeBytes > 0L) {
-                totalBytes += it.originalSizeBytes
-            } else {
-                val fid = it.telegramFileId.orEmpty()
-                val safe = it.code.replace(Regex("[^A-Za-z0-9_-]"), "_")
-                val cached = File(TelegramImageHelper.zoomCacheDir(ctx), "zoom_${safe}_${fid.takeLast(8)}.jpg")
-                val sz = when {
-                    cached.exists() && cached.length() > 0L -> cached.length()
-                    token.isNotEmpty() && fid.isNotEmpty() -> TelegramBotClient.getFileSize(token, fid).getOrDefault(0L)
-                    else -> 0L
-                }
-                if (sz > 0L) { totalBytes += sz; items[i] = it.copy(originalSizeBytes = sz); changed = true }
-                else { unknown++; totalBytes += local?.length() ?: 0L }
-            }
-        }
-        if (changed) saveAll(ctx, items)
-        return BackupEstimate(items.size, photos, totalBytes, unknown)
+    fun getOriginalPhotoForZoom(ctx: Context, item: MaterialInfoItem): Result<File> {
+        val first = item.photos.firstOrNull { it.hasAnyPhoto() } ?: return Result.failure(IllegalStateException("Không có ảnh"))
+        return getOriginalPhotoForZoom(ctx, item.code, first)
     }
 
-    fun exportFullBackupZip(ctx: Context, outUri: Uri, onProgress: (Int, Int, String) -> Unit): Result<Int> = runCatching {
-        val items = loadAll(ctx)
-        val photoItems = items.filter { it.hasAnyPhoto() }
-        var okPhotos = 0
-        val os = ctx.contentResolver.openOutputStream(outUri) ?: error("Không mở được file để lưu")
-        ZipOutputStream(BufferedOutputStream(os)).use { zos ->
-            val db = dbFile(ctx)
-            if (db.exists()) {
-                zos.putNextEntry(ZipEntry("material_info_db.json"))
-                db.inputStream().use { it.copyTo(zos, 16384) }
-                zos.closeEntry()
-            }
-            photoItems.forEachIndexed { idx, item ->
-                onProgress(idx + 1, photoItems.size, item.code)
-                val f = getOriginalPhotoForZoom(ctx, item).getOrNull() ?: return@forEachIndexed
-                val safe = item.code.replace(Regex("[^A-Za-z0-9_-]"), "_")
-                zos.putNextEntry(ZipEntry("photos/$safe.jpg"))
-                FileInputStream(f).use { it.copyTo(zos, 16384) }
-                zos.closeEntry()
-                okPhotos++
-            }
-        }
-        okPhotos
-    }
+    fun totalPendingPhotos(ctx: Context): Int = loadAll(ctx).sumOf { it.pendingPhotoCount() }
+
+    fun totalSyncedPhotos(ctx: Context): Int = loadAll(ctx).sumOf { it.syncedPhotoCount() }
 
     fun storageSummary(ctx: Context): Pair<Int, Long> {
         val dir = photoDir(ctx)

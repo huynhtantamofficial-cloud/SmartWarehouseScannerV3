@@ -42,6 +42,25 @@ object FullAppBackup {
         out
     }
 
+    fun exportAndUploadToTelegram(ctx: Context): Result<File> = runCatching {
+        require(CloudVaultManager.isConfigured(ctx)) { "Chưa cấu hình Bot Token hoặc Chat ID Telegram" }
+        val zipFile = exportFullZip(ctx).getOrThrow()
+        val items = MaterialInfoStore.loadAll(ctx)
+        val totalPhotos = items.sumOf { it.photoCount }
+        val syncedPhotos = items.sumOf { it.syncedPhotoCount() }
+        val ts = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault()).format(Date())
+        val sizeMb = String.format(Locale.US, "%.2f MB", zipFile.length() / (1024.0 * 1024.0))
+        val caption = buildString {
+            append("🛡️ BACKUP TOÀN BỘ APP SMART WAREHOUSE\n")
+            append("🕒 Thời gian: $ts\n")
+            append("📦 Thư viện liệu: ${items.size} mã ($syncedPhotos/$totalPhotos ảnh gốc trên Telegram)\n")
+            append("💾 Dung lượng gói: $sizeMb\n")
+            append("ℹ️ Khôi phục file .zip này trên máy mới là dùng lại toàn bộ dữ liệu + Bot Telegram ngay.")
+        }
+        CloudVaultManager.uploadBackupArchive(ctx, zipFile, caption).getOrThrow()
+        zipFile
+    }
+
     fun importFullZip(ctx: Context, uri: Uri): Result<Int> = runCatching {
         val dataDir = File(ctx.applicationInfo.dataDir).canonicalFile
         val allowed = setOf("files", "shared_prefs", "databases")
@@ -52,7 +71,13 @@ object FullAppBackup {
                 while (e != null) {
                     val name = e.name.replace('\\', '/').trimStart('/')
                     val top = name.substringBefore('/')
-                    if (!e.isDirectory && top in allowed) { if (top == "databases" && !clearedWal) { clearedWal = true; File(dataDir, "databases").listFiles()?.forEach { f -> if (f.name.endsWith("-wal") || f.name.endsWith("-shm")) f.delete() } }
+                    if (!e.isDirectory && top in allowed) {
+                        if (top == "databases" && !clearedWal) {
+                            clearedWal = true
+                            File(dataDir, "databases").listFiles()?.forEach { f ->
+                                if (f.name.endsWith("-wal") || f.name.endsWith("-shm")) f.delete()
+                            }
+                        }
                         val out = File(dataDir, name).canonicalFile
                         if (out.path.startsWith(dataDir.path + File.separator)) {
                             out.parentFile?.mkdirs()

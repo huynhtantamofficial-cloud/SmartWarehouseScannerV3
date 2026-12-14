@@ -9,24 +9,25 @@ import java.net.URLEncoder
 data class TelegramUploadResult(val fileId: String, val messageId: Long?)
 
 object TelegramBotClient {
-    fun sendOriginalImage(
+    fun sendDocumentFile(
         botToken: String,
         chatId: String,
-        imageFile: File,
-        caption: String
+        file: File,
+        caption: String,
+        mimeType: String = "application/octet-stream"
     ): Result<TelegramUploadResult> = runCatching {
         val token = botToken.trim()
         val cid = chatId.trim()
         require(token.isNotEmpty() && cid.isNotEmpty()) { "Thiếu Bot Token hoặc Chat ID" }
-        require(imageFile.exists() && imageFile.length() > 0L) { "Không tìm thấy file ảnh" }
+        require(file.exists() && file.length() > 0L) { "Không tìm thấy tệp để gửi" }
 
         val boundary = "----TeleBoundary${System.currentTimeMillis()}"
         val url = URL("https://api.telegram.org/bot$token/sendDocument")
         val conn = (url.openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 20000
-            readTimeout = 45000
+            connectTimeout = 25000
+            readTimeout = 60000
             setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         }
 
@@ -41,10 +42,10 @@ object TelegramBotClient {
             out.writeBytes(crlf)
 
             out.writeBytes("--$boundary$crlf")
-            out.writeBytes("Content-Disposition: form-data; name=\"document\"; filename=\"${imageFile.name}\"$crlf")
-            out.writeBytes("Content-Type: image/jpeg$crlf$crlf")
+            out.writeBytes("Content-Disposition: form-data; name=\"document\"; filename=\"${file.name}\"$crlf")
+            out.writeBytes("Content-Type: $mimeType$crlf$crlf")
 
-            FileInputStream(imageFile).use { fis ->
+            FileInputStream(file).use { fis ->
                 val buf = ByteArray(16384)
                 var n: Int
                 while (fis.read(buf).also { n = it } > 0) out.write(buf, 0, n)
@@ -68,6 +69,13 @@ object TelegramBotClient {
         val msgId = if (resultObj?.has("message_id") == true) resultObj.optLong("message_id") else null
         TelegramUploadResult(fileId = fileId, messageId = msgId)
     }
+
+    fun sendOriginalImage(
+        botToken: String,
+        chatId: String,
+        imageFile: File,
+        caption: String
+    ): Result<TelegramUploadResult> = sendDocumentFile(botToken, chatId, imageFile, caption, "image/jpeg")
 
     fun downloadImageByFileId(
         botToken: String,

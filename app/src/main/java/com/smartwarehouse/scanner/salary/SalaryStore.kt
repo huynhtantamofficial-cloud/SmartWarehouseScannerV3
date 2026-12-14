@@ -98,27 +98,18 @@ object SalaryStore {
     }
 
     fun loadTelegramConfig(ctx: Context): TelegramConfig {
-        val f = telegramFile(ctx)
-        if (!f.exists()) return TelegramConfig()
-        return try {
-            val o = JSONObject(f.readText())
-            TelegramConfig(
-                botToken = o.optString("botToken", ""),
-                chatId = o.optString("chatId", ""),
-                autoUpload = o.optBoolean("autoUpload", true)
-            )
-        } catch (_: Exception) {
-            TelegramConfig()
-        }
+        val token = com.smartwarehouse.scanner.search.TelegramConfig.getBotToken(ctx)
+        val chatId = com.smartwarehouse.scanner.search.TelegramConfig.getChatId(ctx)
+        val auto = com.smartwarehouse.scanner.search.TelegramConfig.isAutoSync(ctx)
+        return TelegramConfig(botToken = token, chatId = chatId, autoUpload = auto)
     }
 
     fun saveTelegramConfig(ctx: Context, cfg: TelegramConfig) {
-        val o = JSONObject().apply {
-            put("botToken", cfg.botToken.trim())
-            put("chatId", cfg.chatId.trim())
-            put("autoUpload", cfg.autoUpload)
+        com.smartwarehouse.scanner.search.TelegramConfig.save(ctx, cfg.botToken, cfg.chatId)
+        com.smartwarehouse.scanner.search.TelegramConfig.setAutoSync(ctx, cfg.autoUpload)
+        if (cfg.autoUpload) {
+            com.smartwarehouse.scanner.search.TelegramSyncManager.triggerSync(ctx)
         }
-        telegramFile(ctx).writeText(o.toString(2))
     }
 
     fun countMonthPhotos(ctx: Context, year: Int, month: Int): Int {
