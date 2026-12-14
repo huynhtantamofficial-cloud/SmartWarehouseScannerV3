@@ -434,7 +434,6 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                 }
             }
         }
-    }
 
     camMode?.let { mode ->
         val isPallet = mode == "PALLET"
