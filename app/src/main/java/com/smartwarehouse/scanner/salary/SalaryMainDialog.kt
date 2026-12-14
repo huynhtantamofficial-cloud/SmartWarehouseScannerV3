@@ -24,28 +24,28 @@ import java.util.Locale
 @Composable
 fun SalaryMainDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    var tabIndex by remember { mutableIntStateOf(0) }
+    val loaded = remember { SalaryStore.loadProfiles(ctx) }
+    var profiles by remember { mutableStateOf(loaded.first) }
+    var activeId by remember { mutableStateOf(loaded.second) }
+    val activeProfile = remember(profiles, activeId) {
+        profiles.firstOrNull { it.id == activeId } ?: profiles.firstOrNull()
+    }
+
+    var tabIndex by remember { mutableIntStateOf(if (loaded.first.isEmpty()) 2 else 0) }
 
     val initCal = remember { Calendar.getInstance() }
     var year by remember { mutableIntStateOf(initCal.get(Calendar.YEAR)) }
     var month by remember { mutableIntStateOf(initCal.get(Calendar.MONTH) + 1) }
 
-    val loaded = remember { SalaryStore.loadProfiles(ctx) }
-    var profiles by remember { mutableStateOf(loaded.first) }
-    var activeId by remember { mutableStateOf(loaded.second) }
-    val activeProfile = remember(profiles, activeId) {
-        profiles.firstOrNull { it.id == activeId } ?: profiles.first()
-    }
-
     var records by remember(year, month) {
         mutableStateOf(SalaryStore.loadMonthRecords(ctx, year, month))
     }
-    var isPaid by remember(activeProfile.id, year, month) {
-        mutableStateOf(SalaryStore.isMonthPaid(ctx, activeProfile.id, year, month))
+    var isPaid by remember(activeProfile?.id, year, month) {
+        mutableStateOf(SalaryStore.isMonthPaid(ctx, activeProfile?.id.orEmpty(), year, month))
     }
 
     val monthlyResult = remember(activeProfile, year, month, records) {
-        FormulaEngine.calculateMonth(activeProfile, year, month, records)
+        activeProfile?.let { FormulaEngine.calculateMonth(it, year, month, records) }
     }
 
     var payslipPayload by remember { mutableStateOf<Pair<MonthlyCalcResult, String>?>(null) }
@@ -95,13 +95,17 @@ fun SalaryMainDialog(onDismiss: () -> Unit) {
                             }
                             Column {
                                 Text(
-                                    if (tabIndex == 1) "Báo cáo & Thống kê" else "Sổ Chấm Công",
+                                    when (tabIndex) {
+                                        1 -> "Báo cáo & Thống kê"
+                                        2 -> "Công thức & Dự tính"
+                                        else -> "Sổ Chấm Công"
+                                    },
                                     fontSize = 17.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF1A1C1E)
                                 )
                                 Text(
-                                    "$todaySubtitle · ${activeProfile.profileName}",
+                                    "$todaySubtitle · ${activeProfile?.profileName ?: "Chưa nạp JSON"}",
                                     fontSize = 11.5.sp,
                                     color = Color(0xFF607D8B),
                                     maxLines = 1,
@@ -161,6 +165,7 @@ fun SalaryMainDialog(onDismiss: () -> Unit) {
             Box(Modifier.fillMaxSize().padding(innerPadding)) {
                 when (tabIndex) {
                     0 -> SalaryCalendarTab(
+                        activeProfile = activeProfile,
                         year = year,
                         month = month,
                         records = records,
@@ -171,7 +176,8 @@ fun SalaryMainDialog(onDismiss: () -> Unit) {
                             if (newRec == null) next.remove(dateKey) else next[dateKey] = newRec
                             records = next
                             SalaryStore.saveMonthRecords(ctx, year, month, next)
-                        }
+                        },
+                        onGoToSettings = { tabIndex = 2 }
                     )
                     1 -> SalaryReportTab(
                         profile = activeProfile,
@@ -181,15 +187,22 @@ fun SalaryMainDialog(onDismiss: () -> Unit) {
                         isPaid = isPaid,
                         onChangeMonth = ::shiftMonth,
                         onTogglePaid = {
-                            isPaid = SalaryStore.toggleMonthPaid(ctx, activeProfile.id, year, month)
+                            val pid = activeProfile?.id.orEmpty()
+                            if (pid.isNotEmpty()) {
+                                isPaid = SalaryStore.toggleMonthPaid(ctx, pid, year, month)
+                            }
                         },
                         onOpenPayslip = { res, pLabel ->
                             payslipPayload = res to pLabel
-                        }
+                        },
+                        onGoToSettings = { tabIndex = 2 }
                     )
                     else -> SalarySettingsTab(
                         profiles = profiles,
                         activeProfile = activeProfile,
+                        year = year,
+                        month = month,
+                        records = records,
                         onSelectProfile = { id ->
                             activeId = id
                             SalaryStore.saveProfiles(ctx, profiles, id)
@@ -205,11 +218,14 @@ fun SalaryMainDialog(onDismiss: () -> Unit) {
                             SalaryStore.saveProfiles(ctx, nextList, updated.id)
                         },
                         onDeleteProfile = { delId ->
-                            val nextList = profiles.filterNot { it.id == delId }.ifEmpty { listOf(SalaryProfile.defaultKahong()) }
-                            val nextActive = nextList.first().id
+                            val nextList = profiles.filterNot { it.id == delId }
+                            val nextActive = nextList.firstOrNull()?.id.orEmpty()
                             profiles = nextList
                             activeId = nextActive
                             SalaryStore.saveProfiles(ctx, nextList, nextActive)
+                        },
+                        onUpdateMonthRecords = { nextRecs ->
+                            records = nextRecs
                         }
                     )
                 }

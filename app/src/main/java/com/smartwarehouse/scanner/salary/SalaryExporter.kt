@@ -31,27 +31,24 @@ object SalaryExporter {
             val dir = File(ctx.cacheDir, "shared_salary").apply { mkdirs() }
             val file = File(dir, "BangChamCong_T${result.month}_${result.year}.csv")
             val sb = StringBuilder()
-            sb.append('\uFEFF') // UTF-8 BOM cho Excel
+            sb.append('\uFEFF')
             sb.appendLine("BẢNG CHẤM CÔNG - ${result.profile.meta.company}")
             sb.appendLine("$periodLabel | Nhân viên: ${result.profile.meta.empName} (${result.profile.meta.empId})")
-            sb.appendLine("Ngày,Thứ,Trạng thái,Số công,Giờ OT,Tiền công,Tiền tăng ca,Phụ cấp,Thực nhận")
+            sb.appendLine("Ngày,Thứ,Ca làm,Giờ vào-ra,Số công,Giờ OT,Bấm thẻ,Tiền công,Tiền tăng ca,Phụ cấp,Thực nhận")
             for (d in result.days) {
                 val dv = d.values
-                val st = when (d.record.status) {
-                    WorkStatus.NIGHT -> "Ca đêm"
-                    WorkStatus.LEAVE -> "Nghỉ phép"
-                    WorkStatus.OFF -> "Nghỉ"
-                    else -> "Đủ công"
-                }
+                val st = if (d.record.hasWork) d.record.shiftLabel.ifBlank { "Đi làm" }
+                else if (d.record.isLeave) "Nghỉ phép" else "Nghỉ"
+                val punchStr = d.record.punches.joinToString(" | ") { it.time }
                 sb.appendLine(
                     "${String.format("%02d/%02d/%04d", d.dayOfMonth, result.month, result.year)}," +
-                    "${d.dowLabel},$st,${formatNum(d.record.cong)},${formatNum(d.record.ot)}," +
+                    "${d.dowLabel},\"$st\",${d.record.startTime}-${d.record.endTime},${formatNum(d.record.cong)},${formatNum(d.record.ot)},\"$punchStr\"," +
                     "${formatVnd(dv["tien_cong"] ?: 0.0)},${formatVnd(dv["tien_ot"] ?: 0.0)}," +
                     "${formatVnd(dv["phu_cap"] ?: 0.0)},${formatVnd(dv["thuc_nhan"] ?: 0.0)}"
                 )
             }
             val thucLinh = result.values["thuc_linh"] ?: result.sumDailyIncome
-            sb.appendLine(",,,${formatNum(result.totalCong)},${formatNum(result.totalOt)},,,,${formatVnd(thucLinh)}")
+            sb.appendLine(",,,,${formatNum(result.totalCong)},${formatNum(result.totalOt)},,,,,${formatVnd(thucLinh)}")
             file.writeText(sb.toString(), Charsets.UTF_8)
 
             val uri = FileProvider.getUriForFile(ctx, getProviderAuthority(ctx), file)
@@ -108,7 +105,7 @@ object SalaryExporter {
             val meta = result.profile.meta
             val incomeRows = result.profile.payslipIncome
             val dedRows = result.profile.payslipDeductions
-            val estimatedH = 620 + (incomeRows.size + dedRows.size) * 68 + 260
+            val estimatedH = 650 + (incomeRows.size + dedRows.size) * 84 + 280
             val bmp = Bitmap.createBitmap(w, estimatedH.coerceAtLeast(1200), Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             c.drawColor(Color.WHITE)
@@ -119,24 +116,18 @@ object SalaryExporter {
             val col1 = left + 100f
             val col2 = right - 260f
 
-            fun drawBoxLine(txt: String, paint: Paint = textPaint, center: Boolean = false) {
+            fun drawBoxLine(txt: String, paint: Paint = textPaint) {
                 val h = 58f
                 c.drawRect(left, y, right, y + h, borderPaint)
-                if (center) {
-                    val tw = paint.measureText(txt)
-                    c.drawText(txt, (w - tw) / 2f, y + 40f, paint)
-                } else {
-                    c.drawText(txt, left + 20f, y + 40f, paint)
-                }
+                c.drawText(txt, left + 20f, y + 40f, paint)
                 y += h
             }
 
             if (meta.company.isNotEmpty()) drawBoxLine(meta.company, boldPaint)
             if (meta.address.isNotEmpty()) drawBoxLine("Địa chỉ: ${meta.address}", textPaint)
 
-            // Tiêu đề phiếu lương
             c.drawRect(left, y, right, y + 115f, borderPaint)
-            val title = "PHIẾU LƯƠNG"
+            val title = "PHIẾU THU NHẬP"
             val titleP = Paint(boldPaint).apply { textSize = 42f }
             c.drawText(title, (w - titleP.measureText(title)) / 2f, y + 54f, titleP)
             c.drawText(periodLabel, (w - subPaint.measureText(periodLabel)) / 2f, y + 94f, subPaint)
@@ -147,10 +138,10 @@ object SalaryExporter {
             val infoPairs = buildList {
                 if (meta.empId.isNotEmpty()) add("Mã nhân viên" to meta.empId)
                 if (meta.empName.isNotEmpty()) add("Họ và tên" to meta.empName)
-                if (meta.role.isNotEmpty()) add("Chức danh" to meta.role)
+                if (meta.role.isNotEmpty()) add("Vị trí / Công việc" to meta.role)
                 val luongCb = values["luong_cb"] ?: 0.0
-                if (luongCb > 0) add("Lương đóng BHBB" to formatVnd(luongCb))
-                add("Ngày công đi làm" to formatNum(result.totalCong))
+                if (luongCb > 0) add("Lương cơ bản" to formatVnd(luongCb))
+                add("Ngày công thực tế" to formatNum(result.totalCong))
                 val cc = values["cong_chuan"] ?: 0.0
                 if (cc > 0) add("Ngày công chuẩn" to formatNum(cc))
             }
@@ -200,11 +191,13 @@ object SalaryExporter {
             }
 
             drawTable("Các khoản thu nhập", incomeRows, "Tổng cộng", values["tong_thu_nhap"] ?: 0.0)
-            drawTable("Các khoản trừ vào lương", dedRows, "Tổng cộng", values["tong_tru"] ?: 0.0)
+            if (dedRows.isNotEmpty()) {
+                drawTable("Các khoản trừ vào lương", dedRows, "Tổng cộng", values["tong_tru"] ?: 0.0)
+            }
 
             val thucLinh = values["thuc_linh"] ?: 0.0
             c.drawRect(left, y, right, y + 64f, borderPaint)
-            c.drawText("Tổng số tiền lương thực nhận", left + 20f, y + 43f, boldPaint)
+            c.drawText("Tổng số tiền thực nhận", left + 20f, y + 43f, boldPaint)
             val tlStr = formatVnd(thucLinh)
             c.drawText(tlStr, right - 20f - greenBold.measureText(tlStr), y + 44f, greenBold)
             y += 64f
@@ -218,7 +211,6 @@ object SalaryExporter {
             c.drawText(words, left + 20f, y + 42f, italicP)
             y += 96f
 
-            // Ký tên
             c.drawText("Người lập phiếu", left + 90f, y, boldPaint)
             c.drawText("Người nhận tiền", right - 310f, y, boldPaint)
             y += 34f

@@ -45,7 +45,11 @@ fun SalaryPayslipDialog(
         val m = LinkedHashMap<String, Double>(result.values)
         m.putAll(overrides)
         val tongThu = m["tong_thu_nhap"] ?: result.sumDailyIncome
-        val tongTru = result.profile.payslipDeductions.sumOf { m[it.key] ?: 0.0 }
+        val tongTru = if (result.profile.payslipDeductions.isNotEmpty()) {
+            result.profile.payslipDeductions.sumOf { m[it.key] ?: 0.0 }
+        } else {
+            m["tong_tru"] ?: 0.0
+        }
         m["tong_tru"] = tongTru
         m["thuc_linh"] = tongThu - tongTru
         m
@@ -86,21 +90,23 @@ fun SalaryPayslipDialog(
                             .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        OutlinedButton(
-                            onClick = { showEditDeductions = true },
-                            border = BorderStroke(1.5.dp, SalaryGreen),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(0.42f).height(46.dp)
-                        ) {
-                            Icon(Icons.Default.EditNote, null, tint = SalaryGreen, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Thông tin", color = SalaryGreen, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                        if (result.profile.payslipDeductions.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = { showEditDeductions = true },
+                                border = BorderStroke(1.5.dp, SalaryGreen),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(0.42f).height(46.dp)
+                            ) {
+                                Icon(Icons.Default.EditNote, null, tint = SalaryGreen, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Thông tin", color = SalaryGreen, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                            }
                         }
                         Button(
                             onClick = { SalaryExporter.sharePayslipImage(ctx, result, mergedValues, periodLabel, todayStr) },
                             colors = ButtonDefaults.buttonColors(containerColor = SalaryGreen),
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(0.58f).height(46.dp)
+                            modifier = Modifier.weight(if (result.profile.payslipDeductions.isNotEmpty()) 0.58f else 1f).height(46.dp)
                         ) {
                             Icon(Icons.Default.Share, null, tint = Color.White, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
@@ -119,7 +125,6 @@ fun SalaryPayslipDialog(
                     .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Khung thông tin công ty & nhân viên
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -138,7 +143,7 @@ fun SalaryPayslipDialog(
                         modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        Text("PHIẾU LƯƠNG", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1A1C1E))
+                        Text("PHIẾU THU NHẬP", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1A1C1E))
                         Spacer(Modifier.height(2.dp))
                         Text(periodLabel, fontSize = 12.5.sp, color = Color(0xFF607D8B))
                     }
@@ -148,13 +153,12 @@ fun SalaryPayslipDialog(
 
                     if (meta.empId.isNotEmpty()) PayslipKvRow("Mã nhân viên", meta.empId, boldVal = true)
                     if (meta.empName.isNotEmpty()) PayslipKvRow("Họ và tên", meta.empName, boldVal = true)
-                    if (meta.role.isNotEmpty()) PayslipKvRow("Chức danh", meta.role, boldVal = true)
-                    if (luongCb > 0) PayslipKvRow("Lương đóng BHBB", formatVnd(luongCb), boldVal = true)
-                    PayslipKvRow("Ngày công đi làm", formatNum(result.totalCong), boldVal = true)
+                    if (meta.role.isNotEmpty()) PayslipKvRow("Vị trí / Công việc", meta.role, boldVal = true)
+                    if (luongCb > 0) PayslipKvRow("Lương cơ bản", formatVnd(luongCb), boldVal = true)
+                    PayslipKvRow("Ngày công thực tế", formatNum(result.totalCong), boldVal = true)
                     if (congChuan > 0) PayslipKvRow("Ngày công chuẩn", formatNum(congChuan), boldVal = true)
                 }
 
-                // Bảng Các khoản thu nhập
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -182,34 +186,34 @@ fun SalaryPayslipDialog(
                     }
                 }
 
-                // Bảng Các khoản trừ vào lương
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.White)
-                        .border(1.dp, BorderGray)
-                ) {
-                    PayslipTableHeader("Các khoản trừ vào lương")
-                    result.profile.payslipDeductions.forEach { row ->
-                        val amount = mergedValues[row.key] ?: 0.0
-                        PayslipDataRow(
-                            stt = row.stt,
-                            title = row.label,
-                            sub = "",
-                            amount = formatVnd(amount),
-                            bold = row.bold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                if (result.profile.payslipDeductions.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(Color.White)
+                            .border(1.dp, BorderGray)
                     ) {
-                        Text("Tổng cộng", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text(formatVnd(tongTru), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        PayslipTableHeader("Các khoản trừ vào lương")
+                        result.profile.payslipDeductions.forEach { row ->
+                            val amount = mergedValues[row.key] ?: 0.0
+                            PayslipDataRow(
+                                stt = row.stt,
+                                title = row.label,
+                                sub = "",
+                                amount = formatVnd(amount),
+                                bold = row.bold
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Tổng cộng", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(formatVnd(tongTru), fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
                     }
                 }
 
-                // Tổng thực nhận & Bằng chữ
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -221,7 +225,7 @@ fun SalaryPayslipDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Tổng số tiền lương thực nhận", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text("Tổng số tiền thực nhận", fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.weight(1f))
                         Text(formatVnd(thucLinh), color = SalaryGreen, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
                     }
                     HorizontalDivider(color = BorderGray)
@@ -234,7 +238,6 @@ fun SalaryPayslipDialog(
                     )
                 }
 
-                // Khu vực ký tên
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 16.dp),
                     horizontalArrangement = Arrangement.SpaceAround

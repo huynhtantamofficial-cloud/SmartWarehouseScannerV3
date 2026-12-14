@@ -33,16 +33,48 @@ enum class ReportRange(val label: String) {
 
 @Composable
 fun SalaryReportTab(
-    profile: SalaryProfile,
+    profile: SalaryProfile?,
     year: Int,
     month: Int,
     records: Map<String, WorkDayRecord>,
     isPaid: Boolean,
     onChangeMonth: (Int) -> Unit,
     onTogglePaid: () -> Unit,
-    onOpenPayslip: (MonthlyCalcResult, String) -> Unit
+    onOpenPayslip: (MonthlyCalcResult, String) -> Unit,
+    onGoToSettings: () -> Unit
 ) {
     val ctx = LocalContext.current
+    if (profile == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFFF4F6F8))
+                .padding(20.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(Icons.Default.ReceiptLong, null, tint = SalaryGreen, modifier = Modifier.size(54.dp))
+            Spacer(Modifier.height(12.dp))
+            Text("Chưa có mẫu công thức tính lương", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "App không cài sẵn công thức cứng. Vào Cài đặt để copy Prompt gửi Gemini rồi dán JSON của công ty hoặc công việc của bạn vào.",
+                fontSize = 13.sp,
+                color = Color(0xFF546E7A),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+            )
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = onGoToSettings,
+                colors = ButtonDefaults.buttonColors(containerColor = SalaryGreen),
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text("Mở Cài đặt Prompt / JSON", fontWeight = FontWeight.Bold)
+            }
+        }
+        return
+    }
+
     var range by remember { mutableStateOf(ReportRange.MONTH) }
     var customStart by remember { mutableIntStateOf(1) }
     var customEnd by remember { mutableIntStateOf(15) }
@@ -60,7 +92,7 @@ fun SalaryReportTab(
             ReportRange.TODAY -> { d -> d == refDay }
             ReportRange.WEEK -> { d ->
                 val c = Calendar.getInstance().apply { set(year, month - 1, refDay) }
-                val dow = c.get(Calendar.DAY_OF_WEEK) - 1 // CN=0
+                val dow = c.get(Calendar.DAY_OF_WEEK) - 1
                 val startW = (refDay - dow).coerceAtLeast(1)
                 val endW = (startW + 6).coerceAtMost(maxDay)
                 d in startW..endW
@@ -107,7 +139,6 @@ fun SalaryReportTab(
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Thanh chọn khoảng thời gian
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -134,7 +165,6 @@ fun SalaryReportTab(
             }
         }
 
-        // Điều hướng tháng
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -152,7 +182,6 @@ fun SalaryReportTab(
             }
         }
 
-        // Card tổng kết xanh ngọc
         Card(
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = SalaryGreen),
@@ -186,16 +215,8 @@ fun SalaryReportTab(
                             )
                         }
                     }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = Color.White.copy(alpha = 0.16f)
-                    ) {
-                        Icon(
-                            Icons.Default.Payments,
-                            null,
-                            tint = Color.White,
-                            modifier = Modifier.padding(8.dp).size(24.dp)
-                        )
+                    Surface(shape = RoundedCornerShape(10.dp), color = Color.White.copy(alpha = 0.16f)) {
+                        Icon(Icons.Default.Payments, null, tint = Color.White, modifier = Modifier.padding(8.dp).size(24.dp))
                     }
                 }
 
@@ -215,9 +236,9 @@ fun SalaryReportTab(
                     }
                     GreenSummaryRow("Công quy đổi hệ số", qdText)
                 }
-                GreenSummaryRow("Lương cơ bản", "${formatVnd(luongChinh)} đ")
-                GreenSummaryRow("Tăng ca", "+${formatVnd(tongOt)} đ")
-                GreenSummaryRow("Phụ cấp", "+${formatVnd(tongPc)} đ")
+                if (luongChinh > 0) GreenSummaryRow("Lương chính / công", "${formatVnd(luongChinh)} đ")
+                if (tongOt > 0) GreenSummaryRow("Tăng ca", "+${formatVnd(tongOt)} đ")
+                if (tongPc > 0) GreenSummaryRow("Phụ cấp", "+${formatVnd(tongPc)} đ")
 
                 profile.payslipIncome.filter { it.stt.contains(",") }.forEach { subRow ->
                     val subVal = v[subRow.key] ?: 0.0
@@ -233,7 +254,6 @@ fun SalaryReportTab(
 
                 Spacer(Modifier.height(4.dp))
 
-                // Nút Xem phiếu lương
                 Surface(
                     onClick = { onOpenPayslip(result, periodLabel) },
                     shape = RoundedCornerShape(12.dp),
@@ -253,7 +273,6 @@ fun SalaryReportTab(
                     }
                 }
 
-                // Nút Xuất bảng chấm công
                 TextButton(
                     onClick = { SalaryExporter.shareAttendanceCsv(ctx, result, periodLabel) },
                     modifier = Modifier.fillMaxWidth()
@@ -263,7 +282,6 @@ fun SalaryReportTab(
                     Text("Xuất bảng chấm công (Excel CSV)", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 }
 
-                // Nút Đánh dấu đã nhận lương
                 Surface(
                     onClick = onTogglePaid,
                     shape = RoundedCornerShape(12.dp),
@@ -294,7 +312,6 @@ fun SalaryReportTab(
             }
         }
 
-        // 2 ô tổng công & tổng giờ
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             StatMiniCard(
                 modifier = Modifier.weight(1f),
@@ -314,7 +331,6 @@ fun SalaryReportTab(
             )
         }
 
-        // Chi tiết từng ngày
         Text("Chi tiết từng ngày", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1A1C1E))
 
         if (result.days.isEmpty()) {
@@ -339,7 +355,7 @@ fun SalaryReportTab(
             ) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     result.days.forEachIndexed { idx, d ->
-                        DailyBreakdownRow(d, profile.meta.hoursPerDay)
+                        DailyBreakdownRow(d)
                         if (idx < result.days.lastIndex) {
                             HorizontalDivider(color = Color(0xFFECEFF1))
                         }
@@ -433,19 +449,19 @@ private fun StatMiniCard(
 }
 
 @Composable
-private fun DailyBreakdownRow(d: DailyCalcResult, hoursPerDay: Double) {
+private fun DailyBreakdownRow(d: DailyCalcResult) {
     val dv = d.values
     val tienCong = dv["tien_cong"] ?: 0.0
     val tienOt = dv["tien_ot"] ?: 0.0
     val phuCap = dv["phu_cap"] ?: 0.0
     val thucNhan = dv["thuc_nhan"] ?: (tienCong + tienOt + phuCap)
-    val baseHours = if (d.record.hasWork) d.record.cong * hoursPerDay else 0.0
+    val baseHours = d.record.netWorkHours()
 
     val (badgeLabel, badgeTint, badgeBg) = when (d.record.status) {
-        WorkStatus.NIGHT -> Triple("Ca đêm", Color(0xFF3949AB), Color(0xFFE8EAF6))
+        WorkStatus.NIGHT -> Triple(d.record.shiftLabel.ifBlank { "Ca đêm" }, Color(0xFF3949AB), Color(0xFFE8EAF6))
         WorkStatus.LEAVE -> Triple("Nghỉ phép", Color(0xFF1E88E5), Color(0xFFE3F2FD))
         WorkStatus.OFF -> Triple("Nghỉ", SalaryRed, Color(0xFFFFEBEE))
-        else -> Triple("Đủ công", SalaryGreen, SalaryGreenBg)
+        else -> Triple(d.record.shiftLabel.ifBlank { "Đủ công" }, SalaryGreen, SalaryGreenBg)
     }
 
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -476,7 +492,7 @@ private fun DailyBreakdownRow(d: DailyCalcResult, hoursPerDay: Double) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Box(Modifier.size(7.dp).clip(CircleShape).background(badgeTint))
-                        Text(badgeLabel, color = badgeTint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text(badgeLabel, color = badgeTint, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
                 Spacer(Modifier.width(10.dp))
@@ -489,19 +505,21 @@ private fun DailyBreakdownRow(d: DailyCalcResult, hoursPerDay: Double) {
             }
 
             if (d.record.hasWork) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Tiền công", color = Color(0xFF607D8B), fontSize = 12.5.sp)
-                    Text(formatVnd(tienCong), fontSize = 12.5.sp, color = Color(0xFF263238))
+                if (tienCong > 0.0) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Tiền công (${d.record.startTime}-${d.record.endTime})", color = Color(0xFF607D8B), fontSize = 12.sp)
+                        Text(formatVnd(tienCong), fontSize = 12.5.sp, color = Color(0xFF263238))
+                    }
                 }
                 if (tienOt > 0.0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Tăng ca", color = Color(0xFF607D8B), fontSize = 12.5.sp)
+                        Text("Tăng ca", color = Color(0xFF607D8B), fontSize = 12.sp)
                         Text("+${formatVnd(tienOt)}", fontSize = 12.5.sp, color = SalaryOrange, fontWeight = FontWeight.Medium)
                     }
                 }
                 if (phuCap > 0.0) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("Phụ cấp", color = Color(0xFF607D8B), fontSize = 12.5.sp)
+                        Text("Phụ cấp", color = Color(0xFF607D8B), fontSize = 12.sp)
                         Text("+${formatVnd(phuCap)}", fontSize = 12.5.sp, color = SalaryGreen, fontWeight = FontWeight.Medium)
                     }
                 }

@@ -36,6 +36,7 @@ object FormulaEngine {
         val paramMap = profile.params.associate { it.key to it.value }
         val cal = Calendar.getInstance()
         val maxDay = Calendar.getInstance().apply { set(year, month - 1, 1) }.getActualMaximum(Calendar.DAY_OF_MONTH)
+        val sundaysCount = TimeHelper.countSundaysInMonth(year, month)
 
         val dayResults = mutableListOf<DailyCalcResult>()
         val dayContexts = mutableListOf<Map<String, Double>>()
@@ -69,16 +70,38 @@ object FormulaEngine {
 
             val effCong = if (rec.hasWork) rec.cong else 0.0
             val effOt = if (rec.hasWork) rec.ot else 0.0
+            val netHours = rec.netWorkHours()
+            val grossHours = if (rec.hasWork) rec.grossHours() else 0.0
+
             val ctx = LinkedHashMap<String, Double>(paramMap)
+            ctx["so_ngay_thang"] = maxDay.toDouble()
+            ctx["so_cn_thang"] = sundaysCount.toDouble()
             ctx["cong"] = effCong
             ctx["ot"] = effOt
-            ctx["gio"] = effCong * profile.meta.hoursPerDay
+            ctx["gio"] = netHours
+            ctx["gio_lam"] = netHours
+            ctx["tong_gio_tai_xuong"] = grossHours
+            ctx["gio_nghi"] = if (rec.hasWork) rec.breakHours else 0.0
+            ctx["gio_tu"] = TimeHelper.toDecimalHour(rec.startTime)
+            ctx["gio_den"] = TimeHelper.toDecimalHour(rec.endTime)
+            ctx["ca"] = rec.shiftCode.toDouble()
+            ctx["is_ca1"] = if (rec.shiftCode == 1) 1.0 else 0.0
+            ctx["is_ca2"] = if (rec.shiftCode == 2) 1.0 else 0.0
+            ctx["is_ca3"] = if (rec.shiftCode == 3) 1.0 else 0.0
+            ctx["is_ca12"] = if (rec.shiftCode == 12) 1.0 else 0.0
+            ctx["is_hc"] = if (rec.shiftCode == 0) 1.0 else 0.0
             ctx["is_cn"] = if (isSunday) 1.0 else 0.0
             ctx["is_le"] = if (rec.isHoliday) 1.0 else 0.0
             ctx["is_dem"] = if (rec.isNight) 1.0 else 0.0
             ctx["is_phep"] = if (rec.isLeave) 1.0 else 0.0
             ctx["is_nghi"] = if (rec.isOff) 1.0 else 0.0
             ctx["has_work"] = if (rec.hasWork) 1.0 else 0.0
+            ctx["so_lan_bam_the"] = rec.punches.size.toDouble()
+
+            for (def in profile.dailyInputs) {
+                ctx[def.key] = rec.customInputs[def.key] ?: def.defaultValue
+            }
+            rec.customInputs.forEach { (k, v) -> ctx[k] = v }
 
             var dayErr: String? = null
             for (f in profile.daily) {
@@ -94,7 +117,7 @@ object FormulaEngine {
             totalCong += effCong
             totalCongQd += ctx["cong_qd"] ?: effCong
             totalOt += effOt
-            totalHours += effCong * profile.meta.hoursPerDay + effOt
+            totalHours += netHours + effOt
             sumDailyIncome += ctx["thuc_nhan"] ?: 0.0
             if (rec.hasWork) workDays++
             if (rec.isLeave) leaveDays++
@@ -105,6 +128,8 @@ object FormulaEngine {
         }
 
         val mCtx = LinkedHashMap<String, Double>(paramMap)
+        mCtx["so_ngay_thang"] = maxDay.toDouble()
+        mCtx["so_cn_thang"] = sundaysCount.toDouble()
         mCtx["tong_cong"] = totalCong
         mCtx["tong_cong_qd"] = totalCongQd
         mCtx["tong_ot"] = totalOt
@@ -127,6 +152,8 @@ object FormulaEngine {
             profile = profile,
             year = year,
             month = month,
+            daysInMonth = maxDay,
+            sundaysInMonth = sundaysCount,
             days = dayResults,
             values = mCtx,
             totalCong = totalCong,

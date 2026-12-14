@@ -12,29 +12,30 @@ object SalaryStore {
     private fun recordsFile(ctx: Context, year: Int, month: Int): File =
         File(baseDir(ctx), String.format(Locale.US, "records_%04d_%02d.json", year, month))
     private fun paidFile(ctx: Context): File = File(baseDir(ctx), "paid_months.json")
+    private fun telegramFile(ctx: Context): File = File(baseDir(ctx), "telegram_cfg.json")
 
+    fun punchPhotosDir(ctx: Context, year: Int, month: Int): File =
+        File(baseDir(ctx), String.format(Locale.US, "punches_%04d_%02d", year, month)).apply { mkdirs() }
+
+    /**
+     * Không cài cứng mẫu mặc định nào trong app — trả về danh sách rỗng nếu người dùng chưa dán JSON.
+     */
     fun loadProfiles(ctx: Context): Pair<List<SalaryProfile>, String> {
         val f = profilesFile(ctx)
-        if (!f.exists()) {
-            val def = SalaryProfile.defaultKahong()
-            saveProfiles(ctx, listOf(def), def.id)
-            return listOf(def) to def.id
-        }
+        if (!f.exists()) return emptyList<SalaryProfile>() to ""
         return try {
             val o = JSONObject(f.readText())
             val arr = o.optJSONArray("profiles") ?: JSONArray()
             val list = (0 until arr.length()).map { SalaryProfile.fromJson(arr.getJSONObject(it).toString()) }
             if (list.isEmpty()) {
-                val def = SalaryProfile.defaultKahong()
-                listOf(def) to def.id
+                emptyList<SalaryProfile>() to ""
             } else {
                 val active = o.optString("activeId", list.first().id)
                 val validActive = if (list.any { it.id == active }) active else list.first().id
                 list to validActive
             }
         } catch (_: Exception) {
-            val def = SalaryProfile.defaultKahong()
-            listOf(def) to def.id
+            emptyList<SalaryProfile>() to ""
         }
     }
 
@@ -71,7 +72,7 @@ object SalaryStore {
 
     fun isMonthPaid(ctx: Context, profileId: String, year: Int, month: Int): Boolean {
         val f = paidFile(ctx)
-        if (!f.exists()) return false
+        if (!f.exists() || profileId.isBlank()) return false
         return try {
             val key = String.format(Locale.US, "%s_%04d_%02d", profileId, year, month)
             val arr = JSONArray(f.readText())
@@ -94,5 +95,46 @@ object SalaryStore {
         val nowPaid = if (set.contains(key)) { set.remove(key); false } else { set.add(key); true }
         f.writeText(JSONArray(set.toList()).toString())
         return nowPaid
+    }
+
+    fun loadTelegramConfig(ctx: Context): TelegramConfig {
+        val f = telegramFile(ctx)
+        if (!f.exists()) return TelegramConfig()
+        return try {
+            val o = JSONObject(f.readText())
+            TelegramConfig(
+                botToken = o.optString("botToken", ""),
+                chatId = o.optString("chatId", ""),
+                autoUpload = o.optBoolean("autoUpload", true)
+            )
+        } catch (_: Exception) {
+            TelegramConfig()
+        }
+    }
+
+    fun saveTelegramConfig(ctx: Context, cfg: TelegramConfig) {
+        val o = JSONObject().apply {
+            put("botToken", cfg.botToken.trim())
+            put("chatId", cfg.chatId.trim())
+            put("autoUpload", cfg.autoUpload)
+        }
+        telegramFile(ctx).writeText(o.toString(2))
+    }
+
+    fun countMonthPhotos(ctx: Context, year: Int, month: Int): Int {
+        val dir = punchPhotosDir(ctx, year, month)
+        return dir.listFiles()?.count { it.isFile } ?: 0
+    }
+
+    fun clearMonthPhotos(ctx: Context, year: Int, month: Int, records: Map<String, WorkDayRecord>): Map<String, WorkDayRecord> {
+        val dir = punchPhotosDir(ctx, year, month)
+        dir.listFiles()?.forEach { runCatching { it.delete() } }
+        val updated = LinkedHashMap<String, WorkDayRecord>()
+        records.forEach { (k, rec) ->
+            val cleanPunches = rec.punches.map { it.copy(photoPath = "") }
+            updated[k] = rec.copy(punches = cleanPunches)
+        }
+        saveMonthRecords(ctx, year, month, updated)
+        return updated
     }
 }
