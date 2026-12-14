@@ -380,7 +380,7 @@ fun SalarySettingsTab(
             Card(shape = RoundedCornerShape(16.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Thông số của mẫu đang chọn", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
-                    activeProfile.params.forEach { param ->
+                    liveProfile.params.forEach { param ->
                         OutlinedTextField(
                             value = paramTexts[param.key] ?: "",
                             onValueChange = { paramTexts[param.key] = it },
@@ -401,7 +401,7 @@ fun SalarySettingsTab(
                     Button(
                         onClick = {
                             val updated = liveProfile.copy(
-                                meta = activeProfile.meta.copy(
+                                meta = liveProfile.meta.copy(
                                     company = company.trim(),
                                     address = address.trim(),
                                     empId = empId.trim(),
