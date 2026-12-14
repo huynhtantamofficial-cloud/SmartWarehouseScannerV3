@@ -384,7 +384,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                                             Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 val catMatch = if (it.code.isNotBlank()) MasterCatalog.find(ctx, it.code) else null
                                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                                    Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f, fill = false))
+                                                    Text("${idx + 1}. " + it.code.ifBlank { if (it.isPhotoOnlySkipped()) "(Đã bỏ qua nhập • Chỉ lưu ảnh)" else "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = when { it.code.isNotBlank() -> MaterialTheme.colorScheme.onSurface; it.isPhotoOnlySkipped() -> Color(0xFF546E7A); else -> Color(0xFFE65100) }, modifier = Modifier.weight(1f, fill = false))
                                                     if (catMatch?.status == "DONG_AN") {
                                                         Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFD32F2F)) {
                                                             Text("⚠ ĐỒNG AN", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))

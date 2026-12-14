@@ -68,10 +68,12 @@ object Ship32ExcelExporter {
         var r = 2; var stt = 1
         pallets.forEach { p ->
             val pName = "Pallet #${p.palletNumber}"
-            if (p.items.isEmpty()) {
-                rowXml(r++, listOf("${stt++}", p.dateLabel, p.timeLabel(), p.monthStr(), p.yearStr(), pName, p.status.label, "", "", "", "", "Chưa ghi mã"), 0, 2)
+            val exportableItems = p.items.filterNot { it.isPhotoOnlySkipped() }
+            if (exportableItems.isEmpty()) {
+                val emptyNote = if (p.items.isNotEmpty()) "Chỉ gửi ảnh (bỏ qua nhập mã)" else "Chưa ghi mã"
+                rowXml(r++, listOf("${stt++}", p.dateLabel, p.timeLabel(), p.monthStr(), p.yearStr(), pName, p.status.label, "", "", "", "", emptyNote), 0, 2)
             } else {
-                p.items.forEach { it ->
+                exportableItems.forEach { it ->
                     val baseStyle = when (it.packType) {
                         PackType.BOM_SHEET -> 3
                         PackType.STATIONERY -> 4

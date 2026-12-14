@@ -31,10 +31,12 @@ data class Ship32Item(
     val createdAtMs: Long = System.currentTimeMillis()
 ) {
     fun isDone(): Boolean {
-        if (completed) return code.isNotBlank() || note.isNotBlank()
+        if (completed) return true
         if (packType.isCustomDoc) return code.isNotBlank() || note.isNotBlank()
         return code.isNotBlank() && qty.isNotBlank()
     }
+
+    fun isPhotoOnlySkipped(): Boolean = completed && code.isBlank() && qty.isBlank() && note.isBlank()
 }
 
 data class Ship32Pallet(

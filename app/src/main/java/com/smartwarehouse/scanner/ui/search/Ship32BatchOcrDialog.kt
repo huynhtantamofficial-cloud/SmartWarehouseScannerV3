@@ -243,6 +243,12 @@ fun Ship32BatchOcrDialog(
         if (idx < pendingIds.lastIndex) idx++ else onDismiss()
     }
 
+    fun skipAndNext() {
+        warnMsg = null
+        saveCurrent(markCompleted = true)
+        if (idx < pendingIds.lastIndex) idx++ else onDismiss()
+    }
+
     fun commitExtraFromSamePhoto() {
         if (!hasTitleOrCode || onAddExtraItem == null) return
         val extra = Ship32Item(
@@ -317,7 +323,17 @@ fun Ship32BatchOcrDialog(
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                 // Thanh tiêu đề trên cùng
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Text("Ảnh ${idx + 1}/${pendingIds.size} • Xong: $doneTotal", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("Ảnh ${idx + 1}/${pendingIds.size} • Xong: $doneTotal", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                    Surface(
+                        onClick = { skipAndNext() },
+                        shape = RoundedCornerShape(50),
+                        color = Color(0xFFFF8F00)
+                    ) {
+                        Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Bỏ qua ›", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                    }
+                    Spacer(Modifier.width(4.dp))
                     Surface(
                         onClick = { toggleOcr(!ocrEnabled) },
                         shape = RoundedCornerShape(50),
@@ -630,14 +646,23 @@ fun Ship32BatchOcrDialog(
                                 Icon(Icons.Default.ChevronLeft, null, Modifier.size(18.dp))
                                 Text("Trước", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
-                            if (onAddExtraItem != null) {
+                            if (hasTitleOrCode && onAddExtraItem != null) {
                                 OutlinedButton(
                                     onClick = { commitExtraFromSamePhoto() },
-                                    enabled = hasTitleOrCode,
                                     contentPadding = PaddingValues(horizontal = 8.dp),
                                     modifier = Modifier.weight(0.95f).height(42.dp)
                                 ) {
                                     Text("+ Thêm mã", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { skipAndNext() },
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFE65100)),
+                                    border = BorderStroke(1.dp, Color(0xFFE65100)),
+                                    contentPadding = PaddingValues(horizontal = 8.dp),
+                                    modifier = Modifier.weight(0.95f).height(42.dp)
+                                ) {
+                                    Text("Bỏ qua ›", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
                                 }
                             }
                             Button(
