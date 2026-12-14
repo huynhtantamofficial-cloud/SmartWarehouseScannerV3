@@ -4,4 +4,4 @@
     <cache-path name="shared_backups" path="share/" />
     <files-path name="ship32_photos" path="ship32_photos/" />
     <cache-path name="cam_tmp" path="cam_tmp/" />
-</paths>
+    <files-path name="salary_files" path="." /><cache-path name="salary_cache" path="." /></paths>
