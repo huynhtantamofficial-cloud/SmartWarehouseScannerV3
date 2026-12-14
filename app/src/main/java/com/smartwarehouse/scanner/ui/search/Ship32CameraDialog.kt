@@ -24,10 +24,11 @@ import java.io.*
 private fun saveNativePhoto(ctx: android.content.Context, tmp: File, forcePortrait: Boolean): Result<String> = runCatching {
     val bytes = tmp.readBytes()
     val exifDeg = runCatching {
-        when (ExifInterface(ByteArrayInputStream(bytes)).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> 90
+        val exif = runCatching { ExifInterface(tmp.absolutePath) }.getOrElse { ExifInterface(ByteArrayInputStream(bytes)) }
+        when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> 90
             ExifInterface.ORIENTATION_ROTATE_180 -> 180
-            ExifInterface.ORIENTATION_ROTATE_270 -> 270
+            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> 270
             else -> 0
         }
     }.getOrDefault(0)

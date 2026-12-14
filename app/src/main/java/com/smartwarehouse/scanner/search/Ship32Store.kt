@@ -72,7 +72,7 @@ object Ship32Store {
                 else -> 0
             }
         }.getOrDefault(0)
-        val totalDeg = (exifDeg + forceRotateDeg) % 360
+        val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bd); val swapped = exifDeg == 90 || exifDeg == 270; val effW = if (swapped) bd.outHeight else bd.outWidth; val effH = if (swapped) bd.outWidth else bd.outHeight; val totalDeg = (exifDeg + forceRotateDeg + if (effW > effH) 90 else 0) % 360
         val out = File(photoDir(ctx), "s32_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
         if (totalDeg == 0) {
             out.writeBytes(bytes)
