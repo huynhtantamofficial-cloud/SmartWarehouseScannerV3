@@ -7,9 +7,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.SurfaceTexture
+import android.media.MediaPlayer
 import android.net.Uri
+import android.view.Surface
+import android.view.TextureView
 import android.webkit.*
-import android.widget.VideoView
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -56,7 +61,6 @@ private fun loadMovieThumb(path: String?): ImageBitmap? {
 @Composable
 fun OfflineMovieDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
     val storeVer by OfflineMovieStore.version.collectAsState()
 
     var query by remember { mutableStateOf("") }
@@ -64,215 +68,261 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
     var activePlayerMovie by remember { mutableStateOf<OfflineMovieItem?>(null) }
     var renamingMovie by remember { mutableStateOf<OfflineMovieItem?>(null) }
     var deletingMovie by remember { mutableStateOf<OfflineMovieItem?>(null) }
+    var deletePhysicalFile by remember { mutableStateOf(true) }
     var notice by remember { mutableStateOf<String?>(null) }
 
+    // Tự động chuyển các video cũ từ bộ nhớ nội bộ app ra thư mục ngoài Download/SmartWarehousePhim
+    LaunchedEffect(Unit) {
+        val moved = OfflineMovieStore.migrateInternalMoviesToPublicStorage(ctx) { st ->
+            notice = st
+        }
+        if (moved > 0) {
+            notice = "Đã chuyển $moved video ra thư mục Download/${OfflineMovieStore.PUBLIC_SUBFOLDER} cho nhẹ app ✓"
+        }
+    }
+
     val movies = remember(storeVer) { OfflineMovieStore.loadAll(ctx) }
-    val totalBytes = remember(movies) { OfflineMovieStore.totalStorageBytes(ctx) }
+    val totalExternalBytes = remember(movies) { movies.sumOf { it.fileSizeBytes } }
     val resumeCandidate = remember(movies) {
-        movies.firstOrNull { it.hasValidFile() && it.hasResumePoint() }
+        movies.firstOrNull { it.hasValidFile(ctx) && it.hasResumePoint() }
     }
     val filtered = remember(movies, query) { movies.filter { it.matchesQuery(query) } }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(
+        onDismissRequest = { if (activePlayerMovie == null) onDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // Header
-                Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF1A237E)).padding(horizontal = 10.dp, vertical = 7.dp),
-                    Arrangement.SpaceBetween,
-                    Alignment.CenterVertically
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Kho Phim & Video Offline", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                        Text("${movies.size} video • Dung lượng: ${OfflineMovieStore.formatSize(totalBytes)}", color = Color(0xFFC5CAE9), fontSize = 11.sp)
-                    }
-                    Button(
-                        onClick = { showAddDialog = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
-                        modifier = Modifier.height(32.dp)
+            Box(Modifier.fillMaxSize()) {
+                // Màn hình danh sách Kho Phim Offline
+                Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                    Row(
+                        Modifier.fillMaxWidth().background(Color(0xFF1A237E)).padding(horizontal = 10.dp, vertical = 7.dp),
+                        Arrangement.SpaceBetween,
+                        Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Default.Download, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Tải / Thêm", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Column(Modifier.weight(1f)) {
+                            Text("Kho Phim & Video Offline", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                            Text(
+                                "${movies.size} video • Lưu tại Download/${OfflineMovieStore.PUBLIC_SUBFOLDER} (${OfflineMovieStore.formatSize(totalExternalBytes)})",
+                                color = Color(0xFFC5CAE9),
+                                fontSize = 10.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Button(
+                            onClick = { showAddDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 3.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Default.Download, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tải / Thêm", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Close, "Đóng", tint = Color.White)
+                        }
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, "Đóng", tint = Color.White)
+
+                    Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        notice?.let {
+                            Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        resumeCandidate?.let { lastMov ->
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EAF6)),
+                                border = BorderStroke(1.dp, Color(0xFF3949AB)),
+                                modifier = Modifier.fillMaxWidth().clickable { activePlayerMovie = lastMov }
+                            ) {
+                                Row(
+                                    Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Box(
+                                        Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1A237E)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(28.dp))
+                                    }
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text("TIẾP TỤC XEM ĐOẠN DỞ", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1A237E))
+                                        Text(lastMov.title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        val durPart = if (lastMov.durationMs > 0L) " / ${OfflineMovieStore.formatTimeMs(lastMov.durationMs)}" else ""
+                                        Text(
+                                            "Đã lưu tại: ${OfflineMovieStore.formatTimeMs(lastMov.lastPositionMs)}$durPart",
+                                            fontSize = 11.5.sp,
+                                            color = Color(0xFF2E7D32),
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { activePlayerMovie = lastMov },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Xem tiếp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            singleLine = true,
+                            placeholder = { Text("Tìm tên phim hoặc video...", fontSize = 12.5.sp) },
+                            leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
+                            trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Xóa") } },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (filtered.isEmpty()) {
+                            Box(Modifier.fillMaxSize(), Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Icon(Icons.Default.Movie, null, tint = Color.Gray, modifier = Modifier.size(48.dp))
+                                    Text(
+                                        if (movies.isEmpty()) "Chưa có phim hay video nào.\nVideo tải về sẽ lưu vào thư mục Download/${OfflineMovieStore.PUBLIC_SUBFOLDER} ngoài bộ nhớ máy để không làm nặng app."
+                                        else "Không tìm thấy video phù hợp.",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 13.sp
+                                    )
+                                    if (movies.isEmpty()) {
+                                        Button(onClick = { showAddDialog = true }) {
+                                            Icon(Icons.Default.Download, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Tải phim / Chọn video ngay", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
+                                items(filtered, key = { it.id }) { mov ->
+                                    val thumb = remember(mov.thumbPath) { loadMovieThumb(mov.thumbPath) }
+                                    val valid = remember(mov.id, mov.localPath, mov.contentUri) { mov.hasValidFile(ctx) }
+                                    Card(
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                        modifier = Modifier.fillMaxWidth().clickable(enabled = valid) { activePlayerMovie = mov }
+                                    ) {
+                                        Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                                                Box(
+                                                    Modifier.width(96.dp).height(62.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                                    else Icon(Icons.Default.VideoLibrary, null, tint = Color.LightGray, modifier = Modifier.size(26.dp))
+                                                    Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xAA000000)), contentAlignment = Alignment.Center) {
+                                                        Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                                    }
+                                                }
+                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    Text(mov.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                                    val meta = buildList {
+                                                        if (mov.fileSizeBytes > 0L) add(OfflineMovieStore.formatSize(mov.fileSizeBytes))
+                                                        if (mov.durationMs > 0L) add("Dài: ${OfflineMovieStore.formatTimeMs(mov.durationMs)}")
+                                                    }.joinToString(" • ")
+                                                    if (meta.isNotEmpty()) {
+                                                        Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                                    }
+                                                    Text("📁 ${mov.relativeFolder}", fontSize = 10.5.sp, color = Color(0xFF455A64), maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+                                                    val statusLine = when {
+                                                        !valid -> "⚠ File đã bị dời hoặc xóa khỏi bộ nhớ"
+                                                        mov.isCompleted() -> "✓ Đã xem xong"
+                                                        mov.hasResumePoint() -> "⏸ Đang xem dở: ${OfflineMovieStore.formatTimeMs(mov.lastPositionMs)}"
+                                                        else -> "Chưa xem"
+                                                    }
+                                                    Text(
+                                                        statusLine,
+                                                        fontSize = 11.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = when {
+                                                            !valid -> Color(0xFFC62828)
+                                                            mov.isCompleted() -> Color(0xFF2E7D32)
+                                                            mov.hasResumePoint() -> Color(0xFF1565C0)
+                                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                        }
+                                                    )
+                                                }
+                                                Column {
+                                                    IconButton(onClick = { renamingMovie = mov }, modifier = Modifier.size(28.dp)) {
+                                                        Icon(Icons.Default.Edit, "Đổi tên", modifier = Modifier.size(17.dp))
+                                                    }
+                                                    IconButton(onClick = { deletePhysicalFile = true; deletingMovie = mov }, modifier = Modifier.size(28.dp)) {
+                                                        Icon(Icons.Default.DeleteOutline, "Xóa", tint = Color(0xFFEF5350), modifier = Modifier.size(17.dp))
+                                                    }
+                                                }
+                                            }
+                                            if (mov.durationMs > 0L && mov.lastPositionMs > 0L) {
+                                                LinearProgressIndicator(
+                                                    progress = { mov.progressFraction() },
+                                                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                                                    color = if (mov.isCompleted()) Color(0xFF2E7D32) else Color(0xFF1A237E)
+                                                )
+                                            }
+                                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Button(
+                                                    onClick = { activePlayerMovie = mov },
+                                                    enabled = valid,
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
+                                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                                    modifier = Modifier.weight(1.3f).height(34.dp)
+                                                ) {
+                                                    Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
+                                                    Spacer(Modifier.width(4.dp))
+                                                    Text(
+                                                        if (mov.hasResumePoint()) "Xem tiếp (${OfflineMovieStore.formatTimeMs(mov.lastPositionMs)})" else "Phát video",
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                                if (valid) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            OfflineMovieStore.openInExternalPlayer(ctx, mov)
+                                                                .onFailure { e -> notice = "Lỗi mở app ngoài: ${e.message}" }
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.OpenInNew, null, Modifier.size(14.dp))
+                                                        Spacer(Modifier.width(3.dp))
+                                                        Text("Mở ngoài", fontSize = 11.sp)
+                                                    }
+                                                }
+                                                if (mov.lastPositionMs > 0L) {
+                                                    OutlinedButton(
+                                                        onClick = {
+                                                            OfflineMovieStore.resetProgress(ctx, mov.id)
+                                                            notice = "Đã đặt lại từ đầu cho [${mov.title}]"
+                                                        },
+                                                        contentPadding = PaddingValues(horizontal = 7.dp, vertical = 2.dp),
+                                                        modifier = Modifier.height(34.dp)
+                                                    ) {
+                                                        Text("Từ đầu", fontSize = 11.sp)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    notice?.let {
-                        Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    }
-
-                    // Thẻ "Xem tiếp đoạn dở" nổi bật ở trên cùng
-                    resumeCandidate?.let { lastMov ->
-                        Card(
-                            shape = RoundedCornerShape(12.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EAF6)),
-                            border = BorderStroke(1.dp, Color(0xFF3949AB)),
-                            modifier = Modifier.fillMaxWidth().clickable { activePlayerMovie = lastMov }
-                        ) {
-                            Row(
-                                Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Box(
-                                    Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF1A237E)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(28.dp))
-                                }
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text("TIẾP TỤC XEM ĐOẠN DỞ", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1A237E))
-                                    Text(lastMov.title, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val durPart = if (lastMov.durationMs > 0L) " / ${OfflineMovieStore.formatTimeMs(lastMov.durationMs)}" else ""
-                                    Text(
-                                        "Đã lưu tại: ${OfflineMovieStore.formatTimeMs(lastMov.lastPositionMs)}$durPart",
-                                        fontSize = 11.5.sp,
-                                        color = Color(0xFF2E7D32),
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                }
-                                FilledTonalButton(
-                                    onClick = { activePlayerMovie = lastMov },
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                                ) {
-                                    Text("Xem tiếp", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        singleLine = true,
-                        placeholder = { Text("Tìm tên phim hoặc video đã tải...", fontSize = 12.5.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
-                        trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Xóa") } },
-                        modifier = Modifier.fillMaxWidth()
+                // Trình phát video toàn màn hình phủ trực tiếp (KHÔNG dùng nested Dialog để tránh lỗi khung vuông & màn đen trên Xiaomi)
+                activePlayerMovie?.let { mov ->
+                    FullScreenTextureVideoPlayer(
+                        movie = mov,
+                        onDismiss = { activePlayerMovie = null }
                     )
-
-                    if (filtered.isEmpty()) {
-                        Box(Modifier.fillMaxSize(), Alignment.Center) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Icon(Icons.Default.Movie, null, tint = Color.Gray, modifier = Modifier.size(48.dp))
-                                Text(
-                                    if (movies.isEmpty()) "Chưa có phim hay video nào.\nBấm \"Tải / Thêm\" để tải từ link web hoặc chọn video từ máy."
-                                    else "Không tìm thấy video phù hợp.",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp
-                                )
-                                if (movies.isEmpty()) {
-                                    Button(onClick = { showAddDialog = true }) {
-                                        Icon(Icons.Default.Download, null, Modifier.size(18.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Tải phim / Thêm video ngay", fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(bottom = 20.dp)) {
-                            items(filtered, key = { it.id }) { mov ->
-                                val thumb = remember(mov.thumbPath) { loadMovieThumb(mov.thumbPath) }
-                                val valid = mov.hasValidFile()
-                                Card(
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                                    modifier = Modifier.fillMaxWidth().clickable(enabled = valid) { activePlayerMovie = mov }
-                                ) {
-                                    Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                                            Box(
-                                                Modifier.width(96.dp).height(62.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (thumb != null) Image(bitmap = thumb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                                                else Icon(Icons.Default.VideoLibrary, null, tint = Color.LightGray, modifier = Modifier.size(26.dp))
-                                                Box(Modifier.size(30.dp).clip(CircleShape).background(Color(0xAA000000)), contentAlignment = Alignment.Center) {
-                                                    Icon(Icons.Default.PlayArrow, null, tint = Color.White, modifier = Modifier.size(20.dp))
-                                                }
-                                            }
-                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                Text(mov.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                                val meta = buildList {
-                                                    add(OfflineMovieStore.formatSize(mov.fileSizeBytes))
-                                                    if (mov.durationMs > 0L) add("Dài: ${OfflineMovieStore.formatTimeMs(mov.durationMs)}")
-                                                }.joinToString(" • ")
-                                                Text(meta, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                                                val statusLine = when {
-                                                    !valid -> "⚠ File video không còn trên máy"
-                                                    mov.isCompleted() -> "✓ Đã xem xong"
-                                                    mov.hasResumePoint() -> "⏸ Đang xem dở: ${OfflineMovieStore.formatTimeMs(mov.lastPositionMs)}"
-                                                    else -> "Chưa xem"
-                                                }
-                                                Text(
-                                                    statusLine,
-                                                    fontSize = 11.5.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = when {
-                                                        !valid -> Color(0xFFC62828)
-                                                        mov.isCompleted() -> Color(0xFF2E7D32)
-                                                        mov.hasResumePoint() -> Color(0xFF1565C0)
-                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                    }
-                                                )
-                                            }
-                                            Column {
-                                                IconButton(onClick = { renamingMovie = mov }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.Edit, "Đổi tên", modifier = Modifier.size(17.dp))
-                                                }
-                                                IconButton(onClick = { deletingMovie = mov }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.DeleteOutline, "Xóa", tint = Color(0xFFEF5350), modifier = Modifier.size(17.dp))
-                                                }
-                                            }
-                                        }
-                                        if (mov.durationMs > 0L && mov.lastPositionMs > 0L) {
-                                            LinearProgressIndicator(
-                                                progress = { mov.progressFraction() },
-                                                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                                                color = if (mov.isCompleted()) Color(0xFF2E7D32) else Color(0xFF1A237E)
-                                            )
-                                        }
-                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = { activePlayerMovie = mov },
-                                                enabled = valid,
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                                modifier = Modifier.weight(1.3f).height(34.dp)
-                                            ) {
-                                                Icon(Icons.Default.PlayArrow, null, Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text(
-                                                    if (mov.hasResumePoint()) "Xem tiếp (${OfflineMovieStore.formatTimeMs(mov.lastPositionMs)})" else "Phát video",
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold
-                                                )
-                                            }
-                                            if (mov.lastPositionMs > 0L) {
-                                                OutlinedButton(
-                                                    onClick = {
-                                                        OfflineMovieStore.resetProgress(ctx, mov.id)
-                                                        notice = "Đã đặt lại từ đầu cho [${mov.title}]"
-                                                    },
-                                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                                    modifier = Modifier.height(34.dp)
-                                                ) {
-                                                    Text("Xem từ đầu", fontSize = 11.sp)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -282,7 +332,7 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
         AddOfflineMovieDialog(
             onAdded = { item ->
                 showAddDialog = false
-                notice = "Đã lưu [${item.title}] (${OfflineMovieStore.formatSize(item.fileSizeBytes)})"
+                notice = "Đã lưu [${item.title}] vào ${item.relativeFolder}"
             },
             onDismiss = { showAddDialog = false }
         )
@@ -318,26 +368,30 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
     deletingMovie?.let { target ->
         AlertDialog(
             onDismissRequest = { deletingMovie = null },
-            title = { Text("Xóa phim khỏi máy?") },
-            text = { Text("Xóa [${target.title}] để giải phóng ${OfflineMovieStore.formatSize(target.fileSizeBytes)} bộ nhớ?") },
+            title = { Text("Xóa phim khỏi danh sách?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Bạn muốn xóa [${target.title}]?")
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().clickable { deletePhysicalFile = !deletePhysicalFile }
+                    ) {
+                        Checkbox(checked = deletePhysicalFile, onCheckedChange = { deletePhysicalFile = it })
+                        Text("Xóa luôn file gốc trong bộ nhớ máy (${OfflineMovieStore.formatSize(target.fileSizeBytes)})", fontSize = 12.sp)
+                    }
+                }
+            },
             confirmButton = {
                 Button(
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                     onClick = {
-                        OfflineMovieStore.deleteMovie(ctx, target.id)
+                        OfflineMovieStore.deleteMovie(ctx, target.id, alsoDeleteDeviceFile = deletePhysicalFile)
                         deletingMovie = null
                         notice = "Đã xóa [${target.title}]"
                     }
                 ) { Text("Xóa") }
             },
             dismissButton = { TextButton(onClick = { deletingMovie = null }) { Text("Hủy") } }
-        )
-    }
-
-    activePlayerMovie?.let { mov ->
-        OfflineVideoPlayerDialog(
-            movie = mov,
-            onDismiss = { activePlayerMovie = null }
         )
     }
 }
@@ -360,14 +414,14 @@ private fun AddOfflineMovieDialog(
 
     val isBusy = downloadJob != null
 
-    val pickVideoFile = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+    val pickVideoFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             errorMsg = null
             downloadJob = scope.launch {
-                val res = OfflineMovieStore.importFromUri(ctx, uri, titleText) { p -> progress = p }
+                val res = OfflineMovieStore.linkFromDeviceUri(ctx, uri, titleText)
                 downloadJob = null
                 res.onSuccess { onAdded(it) }
-                    .onFailure { e -> errorMsg = e.message ?: "Lỗi nhập video" }
+                    .onFailure { e -> errorMsg = e.message ?: "Lỗi mở video" }
             }
         }
     }
@@ -390,20 +444,20 @@ private fun AddOfflineMovieDialog(
 
     AlertDialog(
         onDismissRequest = { if (!isBusy) onDismiss() },
-        title = { Text("Tải phim / Thêm video offline", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+        title = { Text("Tải phim / Thêm video", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = tab == 0,
                         onClick = { if (!isBusy) tab = 0 },
-                        label = { Text("Tải từ Link / Web", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                        label = { Text("Tải về Download", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = tab == 1,
                         onClick = { if (!isBusy) tab = 1 },
-                        label = { Text("Chọn từ máy", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
+                        label = { Text("Chọn sẵn trên máy", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -419,9 +473,10 @@ private fun AddOfflineMovieDialog(
 
                 if (tab == 0) {
                     Text(
-                        "Dán link trang web phim rồi bấm \"Mở web tự bắt link\" và nhấn Play video — app sẽ tự bắt luồng MP4 / M3U8 để tải về.",
+                        "File tải về được lưu thẳng vào thư mục Download/${OfflineMovieStore.PUBLIC_SUBFOLDER} ngoài bộ nhớ máy (không làm nặng app).",
                         fontSize = 11.5.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = Color(0xFF1B5E20),
+                        fontWeight = FontWeight.Medium
                     )
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
@@ -463,23 +518,23 @@ private fun AddOfflineMovieDialog(
                     ) {
                         Icon(Icons.Default.Download, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Tải trực tiếp từ link này", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("Tải vào Download/${OfflineMovieStore.PUBLIC_SUBFOLDER}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Text(
-                        "Chọn video MP4, MKV, TS đã tải sẵn trong thư mục Download hoặc Telegram của điện thoại để đưa vào trình phát tự lưu đoạn xem dở.",
+                        "Chọn video MP4, MKV, TS có sẵn trên điện thoại — app chỉ liên kết để phát và lưu vị trí xem dở, không copy nhân bản làm tốn bộ nhớ.",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(
                         enabled = !isBusy,
-                        onClick = { pickVideoFile.launch("video/*") },
+                        onClick = { pickVideoFile.launch(arrayOf("video/*")) },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.VideoFile, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Chọn file video trong máy", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        Text("Chọn file video trong bộ nhớ", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                     }
                 }
 
@@ -552,7 +607,7 @@ private fun WebVideoSnifferDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(
@@ -656,8 +711,25 @@ private fun WebVideoSnifferDialog(
     }
 }
 
+private fun applyVideoAspectMatrix(tv: TextureView, videoW: Int, videoH: Int) {
+    val viewW = tv.width.toFloat()
+    val viewH = tv.height.toFloat()
+    if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
+    val scaleX = viewW / videoW.toFloat()
+    val scaleY = viewH / videoH.toFloat()
+    val scale = minOf(scaleX, scaleY)
+    val scaledW = videoW * scale
+    val scaledH = videoH * scale
+    val dx = (viewW - scaledW) / 2f
+    val dy = (viewH - scaledH) / 2f
+    val m = Matrix()
+    m.setScale(scaledW / viewW, scaledH / viewH)
+    m.postTranslate(dx, dy)
+    tv.setTransform(m)
+}
+
 @Composable
-private fun OfflineVideoPlayerDialog(
+private fun FullScreenTextureVideoPlayer(
     movie: OfflineMovieItem,
     onDismiss: () -> Unit
 ) {
@@ -671,14 +743,28 @@ private fun OfflineVideoPlayerDialog(
     var currentPosMs by remember { mutableLongStateOf(if (movie.isCompleted()) 0L else movie.lastPositionMs) }
     var totalDurMs by remember { mutableLongStateOf(movie.durationMs) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
+    var playerError by remember { mutableStateOf<String?>(null) }
     var resumeBanner by remember {
         mutableStateOf(
             if (movie.hasResumePoint()) "Tiếp tục đoạn xem dở: ${OfflineMovieStore.formatTimeMs(movie.lastPositionMs)}" else null
         )
     }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
 
-    // Tự xoay ngang toàn màn hình khi xem phim, trả về dọc khi thoát
+    val mediaPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
+    val textureViewHolder = remember { arrayOfNulls<TextureView>(1) }
+    val videoSizeHolder = remember { intArrayOf(0, 0) }
+    val isPreparedHolder = remember { booleanArrayOf(false) }
+
+    BackHandler {
+        val mp = mediaPlayerHolder[0]
+        if (mp != null && isPreparedHolder[0]) {
+            val p = runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs)
+            val d = runCatching { mp.duration.toLong() }.getOrDefault(totalDurMs)
+            if (p > 0L) OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, p, d)
+        }
+        onDismiss()
+    }
+
     DisposableEffect(activity) {
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -696,48 +782,61 @@ private fun OfflineVideoPlayerDialog(
     }
 
     fun persistNow() {
-        val vv = videoViewRef
-        val pos = runCatching { vv?.currentPosition?.toLong() }.getOrNull()?.takeIf { it > 0L } ?: currentPosMs
-        val dur = runCatching { vv?.duration?.toLong() }.getOrNull()?.takeIf { it > 0L } ?: totalDurMs
+        val mp = mediaPlayerHolder[0]
+        val pos = if (mp != null && isPreparedHolder[0]) {
+            runCatching { mp.currentPosition.toLong() }.getOrNull()?.takeIf { it > 0L } ?: currentPosMs
+        } else currentPosMs
+        val dur = if (mp != null && isPreparedHolder[0]) {
+            runCatching { mp.duration.toLong() }.getOrNull()?.takeIf { it > 0L } ?: totalDurMs
+        } else totalDurMs
         if (pos > 0L) {
             currentPosMs = pos
             OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, pos, dur)
         }
     }
 
-    // Tự động lưu vị trí xem khi thoát app / nhấn Home / khóa màn hình
+    DisposableEffect(movie.id) {
+        onDispose {
+            persistNow()
+            isPreparedHolder[0] = false
+            runCatching { mediaPlayerHolder[0]?.stop() }
+            runCatching { mediaPlayerHolder[0]?.release() }
+            mediaPlayerHolder[0] = null
+        }
+    }
+
     DisposableEffect(lifecycleOwner, movie.id) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
                 persistNow()
-                runCatching { videoViewRef?.pause() }
-                isPlaying = false
-            } else if (event == Lifecycle.Event.ON_RESUME) {
-                if (currentPosMs > 0L) {
-                    runCatching { videoViewRef?.seekTo(currentPosMs.toInt()) }
+                val mp = mediaPlayerHolder[0]
+                if (mp != null && isPreparedHolder[0] && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                    runCatching { mp.pause() }
+                    isPlaying = false
                 }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
-            persistNow()
             lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
-    // Cập nhật thanh thời gian & tự lưu định kỳ mỗi 3 giây
-    LaunchedEffect(movie.id, isPlaying) {
+    LaunchedEffect(movie.id) {
         var tick = 0
         while (true) {
-            kotlinx.coroutines.delay(1000L)
-            val vv = videoViewRef ?: continue
-            val p = runCatching { vv.currentPosition.toLong() }.getOrDefault(currentPosMs)
-            val d = runCatching { vv.duration.toLong() }.getOrDefault(totalDurMs)
-            if (d > 0L) totalDurMs = d
-            if (p >= 0L) currentPosMs = p
-            tick++
-            if (tick % 3 == 0 && p > 0L) {
-                OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, p, totalDurMs)
+            delay(1000L)
+            val mp = mediaPlayerHolder[0]
+            if (mp != null && isPreparedHolder[0]) {
+                val p = runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs)
+                val d = runCatching { mp.duration.toLong() }.getOrDefault(totalDurMs)
+                if (d > 0L) totalDurMs = d
+                if (p >= 0L) currentPosMs = p
+                isPlaying = runCatching { mp.isPlaying }.getOrDefault(isPlaying)
+                tick++
+                if (tick % 3 == 0 && p > 0L) {
+                    OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, p, totalDurMs)
+                }
             }
             if (resumeBanner != null && tick >= 4) {
                 resumeBanner = null
@@ -746,201 +845,262 @@ private fun OfflineVideoPlayerDialog(
     }
 
     fun seekRelative(deltaMs: Long) {
-        val vv = videoViewRef ?: return
+        val mp = mediaPlayerHolder[0] ?: return
+        if (!isPreparedHolder[0]) return
         val maxD = if (totalDurMs > 0L) totalDurMs else Long.MAX_VALUE
         val target = (currentPosMs + deltaMs).coerceIn(0L, maxD)
-        vv.seekTo(target.toInt())
+        runCatching { mp.seekTo(target.toInt()) }
         currentPosMs = target
         OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, target, totalDurMs)
     }
 
-    Dialog(
-        onDismissRequest = { persistNow(); onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Box(
+        Modifier.fillMaxSize().background(Color.Black).clickable { showControls = !showControls },
+        contentAlignment = Alignment.Center
     ) {
-        Surface(Modifier.fillMaxSize(), color = Color.Black) {
-            Box(
-                Modifier.fillMaxSize().clickable { showControls = !showControls },
-                contentAlignment = Alignment.Center
-            ) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { context ->
-                        VideoView(context).apply {
-                            setVideoURI(Uri.fromFile(File(movie.localPath)))
-                            setOnPreparedListener { mp ->
-                                val dur = mp.duration.toLong()
-                                if (dur > 0L) totalDurMs = dur
-                                val startAt = (if (movie.isCompleted()) 0L else (currentPosMs - 2000L)).coerceAtLeast(0L)
-                                if (startAt > 0L) {
-                                    seekTo(startAt.toInt())
-                                }
-                                runCatching {
-                                    mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed)
-                                }
-                                start()
-                                isPlaying = true
+        AndroidView(
+            modifier = Modifier.fillMaxSize(),
+            factory = { context ->
+                TextureView(context).apply {
+                    textureViewHolder[0] = this
+                    addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+                        applyVideoAspectMatrix(this, videoSizeHolder[0], videoSizeHolder[1])
+                    }
+                    surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                            val playableUri = movie.resolvePlayableUri(context)
+                            if (playableUri == null) {
+                                playerError = "Không tìm thấy file video trong bộ nhớ"
+                                return
                             }
-                            setOnCompletionListener {
-                                isPlaying = false
-                                val endDur = totalDurMs.coerceAtLeast(currentPosMs)
-                                currentPosMs = endDur
-                                OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, endDur, endDur)
-                            }
-                            videoViewRef = this
-                        }
-                    }
-                )
-
-                resumeBanner?.let { msg ->
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = Color(0xCC1B5E20),
-                        modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 54.dp)
-                    ) {
-                        Text(msg, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
-                    }
-                }
-
-                if (showControls) {
-                    // Thanh điều khiển trên cùng
-                    Row(
-                        Modifier.align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .background(Color(0xAA000000))
-                            .statusBarsPadding()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        IconButton(onClick = { persistNow(); onDismiss() }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Thoát", tint = Color.White)
-                        }
-                        Text(
-                            movie.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Surface(
-                            onClick = {
-                                playbackSpeed = when (playbackSpeed) {
-                                    1.0f -> 1.25f
-                                    1.25f -> 1.5f
-                                    1.5f -> 2.0f
-                                    else -> 1.0f
-                                }
-                                val vv = videoViewRef
-                                if (vv != null && vv.isPlaying) {
-                                    // Restart with new speed cleanly if supported
-                                    val p = vv.currentPosition
-                                    vv.pause()
-                                    vv.seekTo(p)
-                                    vv.start()
-                                }
-                            },
-                            shape = RoundedCornerShape(50),
-                            color = Color(0xFF283593)
-                        ) {
-                            Text(
-                                String.format(Locale.US, "%.2gx", playbackSpeed),
-                                color = Color.White,
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                            )
-                        }
-                        IconButton(onClick = { isLandscape = !isLandscape }) {
-                            Icon(Icons.Default.ScreenRotation, "Xoay màn hình", tint = Color.White)
-                        }
-                    }
-
-                    // Cụm nút giữa màn hình: -15s | Play/Pause | +15s | +1 phút
-                    Row(
-                        Modifier.align(Alignment.Center),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(18.dp)
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = { seekRelative(-15_000L) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Replay10, "Lùi 15s", modifier = Modifier.size(26.dp))
-                        }
-                        Surface(
-                            onClick = {
-                                val vv = videoViewRef
-                                if (vv != null) {
-                                    if (vv.isPlaying) {
-                                        vv.pause()
-                                        isPlaying = false
-                                        persistNow()
-                                    } else {
-                                        vv.start()
+                            runCatching {
+                                mediaPlayerHolder[0]?.release()
+                                val mp = MediaPlayer().apply {
+                                    setDataSource(context, playableUri)
+                                    setSurface(Surface(st))
+                                    setOnVideoSizeChangedListener { _, vw, vh ->
+                                        videoSizeHolder[0] = vw
+                                        videoSizeHolder[1] = vh
+                                        applyVideoAspectMatrix(this@apply, vw, vh)
+                                    }
+                                    setOnPreparedListener { readyMp ->
+                                        isPreparedHolder[0] = true
+                                        val dur = readyMp.duration.toLong()
+                                        if (dur > 0L) totalDurMs = dur
+                                        applyVideoAspectMatrix(this@apply, readyMp.videoWidth, readyMp.videoHeight)
+                                        val startAt = (if (movie.isCompleted()) 0L else (currentPosMs - 2000L)).coerceAtLeast(0L)
+                                        if (startAt > 0L) {
+                                            readyMp.seekTo(startAt.toInt())
+                                        }
+                                        runCatching {
+                                            readyMp.playbackParams = readyMp.playbackParams.setSpeed(playbackSpeed)
+                                        }
+                                        readyMp.start()
                                         isPlaying = true
                                     }
+                                    setOnCompletionListener {
+                                        isPlaying = false
+                                        val endDur = totalDurMs.coerceAtLeast(currentPosMs)
+                                        currentPosMs = endDur
+                                        OfflineMovieStore.updatePlaybackProgress(context, movie.id, endDur, endDur)
+                                    }
+                                    setOnErrorListener { _, what, extra ->
+                                        playerError = "Định dạng video chưa hỗ trợ phát trực tiếp (mã $what/$extra). Hãy bấm nút \"Mở ngoài\" bằng VLC/MX Player."
+                                        true
+                                    }
+                                    prepareAsync()
                                 }
-                            },
-                            shape = CircleShape,
-                            color = Color(0xDD00E676),
-                            modifier = Modifier.size(64.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Phát / Dừng",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(36.dp)
-                                )
+                                mediaPlayerHolder[0] = mp
+                            }.onFailure { e ->
+                                playerError = "Lỗi mở video: ${e.message}"
                             }
                         }
-                        FilledTonalIconButton(
-                            onClick = { seekRelative(15_000L) },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Default.Forward10, "Tới 15s", modifier = Modifier.size(26.dp))
-                        }
-                        FilledTonalButton(
-                            onClick = { seekRelative(60_000L) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Text("+1p", fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        }
-                    }
 
-                    // Thanh tua thời gian phía dưới
-                    Column(
-                        Modifier.align(Alignment.BottomCenter)
-                            .fillMaxWidth()
-                            .background(Color(0xAA000000))
-                            .navigationBarsPadding()
-                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                        override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                            applyVideoAspectMatrix(this@apply, videoSizeHolder[0], videoSizeHolder[1])
+                        }
+
+                        override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                            persistNow()
+                            isPreparedHolder[0] = false
+                            runCatching { mediaPlayerHolder[0]?.release() }
+                            mediaPlayerHolder[0] = null
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                    }
+                }
+            }
+        )
+
+        playerError?.let { err ->
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xDD212121)),
+                modifier = Modifier.padding(24.dp)
+            ) {
+                Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(err, color = Color.White, fontSize = 13.sp)
+                    Button(onClick = { OfflineMovieStore.openInExternalPlayer(ctx, movie) }) {
+                        Icon(Icons.Default.OpenInNew, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Mở bằng trình phát ngoài")
+                    }
+                }
+            }
+        }
+
+        resumeBanner?.let { msg ->
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = Color(0xCC1B5E20),
+                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
+            ) {
+                Text(msg, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+            }
+        }
+
+        if (showControls) {
+            Row(
+                Modifier.align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xAA000000))
+                    .statusBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(onClick = { persistNow(); onDismiss() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "Thoát", tint = Color.White)
+                }
+                Text(
+                    movie.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Surface(
+                    onClick = {
+                        playbackSpeed = when (playbackSpeed) {
+                            1.0f -> 1.25f
+                            1.25f -> 1.5f
+                            1.5f -> 2.0f
+                            else -> 1.0f
+                        }
+                        val mp = mediaPlayerHolder[0]
+                        if (mp != null && isPreparedHolder[0]) {
+                            runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF283593)
+                ) {
+                    Text(
+                        String.format(Locale.US, "%.2gx", playbackSpeed),
+                        color = Color.White,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+                IconButton(onClick = {
+                    persistNow()
+                    OfflineMovieStore.openInExternalPlayer(ctx, movie)
+                }) {
+                    Icon(Icons.Default.OpenInNew, "Mở ngoài", tint = Color.White)
+                }
+                IconButton(onClick = { isLandscape = !isLandscape }) {
+                    Icon(Icons.Default.ScreenRotation, "Xoay màn hình", tint = Color.White)
+                }
+            }
+
+            if (playerError == null) {
+                Row(
+                    Modifier.align(Alignment.Center),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
+                ) {
+                    FilledTonalIconButton(
+                        onClick = { seekRelative(-15_000L) },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        val sliderMax = totalDurMs.coerceAtLeast(1L).toFloat()
-                        Slider(
-                            value = currentPosMs.coerceIn(0L, totalDurMs.coerceAtLeast(1L)).toFloat(),
-                            onValueChange = { newVal ->
-                                val target = newVal.toLong()
-                                currentPosMs = target
-                                videoViewRef?.seekTo(target.toInt())
-                            },
-                            onValueChangeFinished = { persistNow() },
-                            valueRange = 0f..sliderMax,
-                            colors = SliderDefaults.colors(
-                                thumbColor = Color(0xFF00E676),
-                                activeTrackColor = Color(0xFF00E676)
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                            Text(OfflineMovieStore.formatTimeMs(currentPosMs), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                            Text("Tự động lưu vị trí khi thoát", color = Color(0xFF69F0AE), fontSize = 10.5.sp)
-                            Text(OfflineMovieStore.formatTimeMs(totalDurMs), color = Color.LightGray, fontSize = 11.5.sp)
+                        Icon(Icons.Default.Replay10, "Lùi 15s", modifier = Modifier.size(26.dp))
+                    }
+                    Surface(
+                        onClick = {
+                            val mp = mediaPlayerHolder[0]
+                            if (mp != null && isPreparedHolder[0]) {
+                                if (runCatching { mp.isPlaying }.getOrDefault(false)) {
+                                    runCatching { mp.pause() }
+                                    isPlaying = false
+                                    persistNow()
+                                } else {
+                                    runCatching { mp.start() }
+                                    isPlaying = true
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        color = Color(0xDD00E676),
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                contentDescription = "Phát / Dừng",
+                                tint = Color.Black,
+                                modifier = Modifier.size(36.dp)
+                            )
                         }
                     }
+                    FilledTonalIconButton(
+                        onClick = { seekRelative(15_000L) },
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Icon(Icons.Default.Forward10, "Tới 15s", modifier = Modifier.size(26.dp))
+                    }
+                    FilledTonalButton(
+                        onClick = { seekRelative(60_000L) },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text("+1p", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    }
+                }
+            }
+
+            Column(
+                Modifier.align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color(0xAA000000))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+            ) {
+                val sliderMax = totalDurMs.coerceAtLeast(1L).toFloat()
+                Slider(
+                    value = currentPosMs.coerceIn(0L, totalDurMs.coerceAtLeast(1L)).toFloat(),
+                    onValueChange = { newVal ->
+                        val target = newVal.toLong()
+                        currentPosMs = target
+                        val mp = mediaPlayerHolder[0]
+                        if (mp != null && isPreparedHolder[0]) {
+                            runCatching { mp.seekTo(target.toInt()) }
+                        }
+                    },
+                    onValueChangeFinished = { persistNow() },
+                    valueRange = 0f..sliderMax,
+                    colors = SliderDefaults.colors(
+                        thumbColor = Color(0xFF00E676),
+                        activeTrackColor = Color(0xFF00E676)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                    Text(OfflineMovieStore.formatTimeMs(currentPosMs), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                    Text("Tự lưu đoạn xem dở • Lưu ngoài Download", color = Color(0xFF69F0AE), fontSize = 10.5.sp)
+                    Text(OfflineMovieStore.formatTimeMs(totalDurMs), color = Color.LightGray, fontSize = 11.5.sp)
                 }
             }
         }

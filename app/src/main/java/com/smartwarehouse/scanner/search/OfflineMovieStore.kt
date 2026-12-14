@@ -1,10 +1,17 @@
 package com.smartwarehouse.scanner.search
 
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,6 +35,8 @@ data class OfflineMovieItem(
     val title: String = "",
     val sourceUrl: String = "",
     val localPath: String = "",
+    val contentUri: String = "",
+    val relativeFolder: String = "Download/SmartWarehousePhim",
     val thumbPath: String = "",
     val fileSizeBytes: Long = 0L,
     val durationMs: Long = 0L,
@@ -35,7 +44,24 @@ data class OfflineMovieItem(
     val addedAtMs: Long = System.currentTimeMillis(),
     val lastWatchedAtMs: Long = 0L
 ) {
-    fun hasValidFile(): Boolean = localPath.isNotBlank() && File(localPath).exists() && File(localPath).length() > 0L
+    fun resolvePlayableUri(ctx: Context): Uri? {
+        if (localPath.isNotBlank()) {
+            val f = File(localPath)
+            if (f.exists() && f.length() > 0L) return Uri.fromFile(f)
+        }
+        if (contentUri.isNotBlank()) {
+            val u = runCatching { Uri.parse(contentUri) }.getOrNull()
+            if (u != null) {
+                val ok = runCatching {
+                    ctx.contentResolver.openAssetFileDescriptor(u, "r")?.use { it.length != 0L } ?: false
+                }.getOrDefault(false)
+                if (ok) return u
+            }
+        }
+        return null
+    }
+
+    fun hasValidFile(ctx: Context): Boolean = resolvePlayableUri(ctx) != null
 
     fun progressFraction(): Float {
         if (durationMs <= 0L || lastPositionMs <= 0L) return 0f
@@ -49,7 +75,7 @@ data class OfflineMovieItem(
     fun matchesQuery(q: String): Boolean {
         val toks = q.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (toks.isEmpty()) return true
-        val blob = "$title $sourceUrl".lowercase()
+        val blob = "$title $sourceUrl $relativeFolder".lowercase()
         return toks.all { blob.contains(it) }
     }
 }
@@ -61,16 +87,20 @@ data class MovieDownloadProgress(
 )
 
 object OfflineMovieStore {
+    const val PUBLIC_SUBFOLDER = "SmartWarehousePhim"
     private val dbLock = Any()
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version.asStateFlow()
 
     private fun dbFile(ctx: Context) = File(ctx.filesDir, "offline_movies_db.json")
 
-    fun movieDir(ctx: Context): File = File(ctx.filesDir, "offline_movies").apply {
+    // Chỉ lưu ảnh bìa nhỏ (~15 KB/ảnh) trong app để không làm nặng dung lượng ứng dụng
+    fun thumbDir(ctx: Context): File = File(ctx.filesDir, "offline_movie_thumbs").apply {
         if (!exists()) mkdirs()
         File(this, ".nomedia").apply { if (!exists()) createNewFile() }
     }
+
+    private fun legacyInternalDir(ctx: Context): File = File(ctx.filesDir, "offline_movies")
 
     fun formatTimeMs(ms: Long): String {
         val totalSec = (ms.coerceAtLeast(0L)) / 1000L
@@ -100,6 +130,8 @@ object OfflineMovieStore {
                     title = o.optString("title", "Video chưa đặt tên"),
                     sourceUrl = o.optString("sourceUrl", ""),
                     localPath = o.optString("localPath", ""),
+                    contentUri = o.optString("contentUri", ""),
+                    relativeFolder = o.optString("relativeFolder", "Download/$PUBLIC_SUBFOLDER"),
                     thumbPath = o.optString("thumbPath", ""),
                     fileSizeBytes = o.optLong("fileSizeBytes", 0L),
                     durationMs = o.optLong("durationMs", 0L),
@@ -121,6 +153,8 @@ object OfflineMovieStore {
                         .put("title", m.title)
                         .put("sourceUrl", m.sourceUrl)
                         .put("localPath", m.localPath)
+                        .put("contentUri", m.contentUri)
+                        .put("relativeFolder", m.relativeFolder)
                         .put("thumbPath", m.thumbPath)
                         .put("fileSizeBytes", m.fileSizeBytes)
                         .put("durationMs", m.durationMs)
@@ -163,33 +197,175 @@ object OfflineMovieStore {
         saveAll(ctx, next)
     }
 
-    fun deleteMovie(ctx: Context, id: String) {
+    fun deleteMovie(ctx: Context, id: String, alsoDeleteDeviceFile: Boolean = true) {
         val all = loadAll(ctx)
         val target = all.firstOrNull { it.id == id }
         if (target != null) {
-            if (target.localPath.isNotBlank()) runCatching { File(target.localPath).delete() }
             if (target.thumbPath.isNotBlank()) runCatching { File(target.thumbPath).delete() }
+            if (alsoDeleteDeviceFile) {
+                if (target.localPath.isNotBlank()) runCatching { File(target.localPath).delete() }
+                if (target.contentUri.isNotBlank()) {
+                    runCatching { ctx.contentResolver.delete(Uri.parse(target.contentUri), null, null) }
+                }
+            }
         }
         saveAll(ctx, all.filterNot { it.id == id })
     }
 
-    fun totalStorageBytes(ctx: Context): Long {
-        val dir = movieDir(ctx)
-        return dir.listFiles()?.filter { it.isFile && it.name != ".nomedia" }?.sumOf { it.length() } ?: 0L
+    fun openInExternalPlayer(ctx: Context, movie: OfflineMovieItem): Result<Unit> = runCatching {
+        val rawUri = movie.resolvePlayableUri(ctx) ?: error("Không tìm thấy file video")
+        val shareUri = if (rawUri.scheme == "file") {
+            val f = File(rawUri.path.orEmpty())
+            FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", f)
+        } else rawUri
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(shareUri, "video/*")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        ctx.startActivity(Intent.createChooser(intent, "Chọn trình phát video").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    private fun extractVideoMetaAndThumb(ctx: Context, videoFile: File, id: String): Pair<Long, String> {
+    private data class PublicOutputTarget(
+        val contentUri: Uri?,
+        val filePath: String,
+        val outputStream: OutputStream,
+        val markComplete: () -> Unit,
+        val cleanupOnFail: () -> Unit
+    )
+
+    private fun openPublicDownloadTarget(ctx: Context, fileName: String, mimeType: String): PublicOutputTarget {
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._\\- ]"), "_").trim().ifBlank { "video_${System.currentTimeMillis()}.mp4" }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safeName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_SUBFOLDER")
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val resolver = ctx.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: error("Không tạo được file trong thư mục Download/$PUBLIC_SUBFOLDER")
+            val os = resolver.openOutputStream(uri) ?: error("Không mở được luồng ghi vào Download")
+            val expectedPublicPath = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                "$PUBLIC_SUBFOLDER/$safeName"
+            ).absolutePath
+            return PublicOutputTarget(
+                contentUri = uri,
+                filePath = if (File(expectedPublicPath).exists()) expectedPublicPath else expectedPublicPath,
+                outputStream = os,
+                markComplete = {
+                    val doneCv = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    runCatching { resolver.update(uri, doneCv, null, null) }
+                },
+                cleanupOnFail = {
+                    runCatching { resolver.delete(uri, null, null) }
+                }
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), PUBLIC_SUBFOLDER).apply { mkdirs() }
+            val outFile = File(dir, safeName)
+            return PublicOutputTarget(
+                contentUri = Uri.fromFile(outFile),
+                filePath = outFile.absolutePath,
+                outputStream = FileOutputStream(outFile),
+                markComplete = {},
+                cleanupOnFail = { runCatching { outFile.delete() } }
+            )
+        }
+    }
+
+    /**
+     * Tự động dời các phim cũ đang nằm trong bộ nhớ nội bộ của app (ctx.filesDir/offline_movies)
+     * ra thư mục công cộng Download/SmartWarehousePhim để giải phóng dung lượng app ngay lập tức.
+     */
+    suspend fun migrateInternalMoviesToPublicStorage(
+        ctx: Context,
+        onStatus: (String) -> Unit = {}
+    ): Int = withContext(Dispatchers.IO) {
+        val oldDir = legacyInternalDir(ctx)
+        if (!oldDir.exists()) return@withContext 0
+        val internalFiles = oldDir.listFiles()?.filter { it.isFile && it.name != ".nomedia" && it.length() > 0L }.orEmpty()
+        if (internalFiles.isEmpty()) return@withContext 0
+
+        val all = loadAll(ctx).toMutableList()
+        var movedCount = 0
+
+        for (f in internalFiles) {
+            val isThumb = f.name.startsWith("thumb_")
+            if (isThumb) {
+                val dstThumb = File(thumbDir(ctx), f.name)
+                runCatching { f.copyTo(dstThumb, overwrite = true); f.delete() }
+                for (i in all.indices) {
+                    if (all[i].thumbPath == f.absolutePath) {
+                        all[i] = all[i].copy(thumbPath = dstThumb.absolutePath)
+                    }
+                }
+                continue
+            }
+
+            onStatus("Đang chuyển [${f.name}] ra bộ nhớ ngoài Download/$PUBLIC_SUBFOLDER...")
+            val mime = when (f.extension.lowercase()) {
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "ts" -> "video/mp2t"
+                else -> "video/mp4"
+            }
+            val matchedIdx = all.indexOfFirst { it.localPath == f.absolutePath }
+            val niceBaseName = if (matchedIdx >= 0 && all[matchedIdx].title.isNotBlank()) {
+                "${all[matchedIdx].title}.${f.extension.ifBlank { "mp4" }}"
+            } else f.name
+
+            val target = runCatching { openPublicDownloadTarget(ctx, niceBaseName, mime) }.getOrNull() ?: continue
+            val copyOk = runCatching {
+                FileInputStream(f).use { inp ->
+                    BufferedOutputStream(target.outputStream, 65536).use { out ->
+                        inp.copyTo(out, 65536)
+                        out.flush()
+                    }
+                }
+                target.markComplete()
+                true
+            }.getOrElse {
+                target.cleanupOnFail()
+                false
+            }
+
+            if (copyOk) {
+                val newUriStr = target.contentUri?.toString().orEmpty()
+                val newPath = if (File(target.filePath).exists()) target.filePath else ""
+                f.delete()
+                movedCount++
+                if (matchedIdx >= 0) {
+                    all[matchedIdx] = all[matchedIdx].copy(
+                        localPath = newPath,
+                        contentUri = newUriStr,
+                        relativeFolder = "Download/$PUBLIC_SUBFOLDER"
+                    )
+                }
+            }
+        }
+        saveAll(ctx, all)
+        movedCount
+    }
+
+    private fun extractVideoMetaAndThumb(ctx: Context, uri: Uri, id: String): Pair<Long, String> {
         var duration = 0L
         var thumbOut = ""
         val retriever = MediaMetadataRetriever()
         try {
-            retriever.setDataSource(videoFile.absolutePath)
+            if (uri.scheme == "file") {
+                retriever.setDataSource(uri.path)
+            } else {
+                retriever.setDataSource(ctx, uri)
+            }
             duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             val frameTimeUs = if (duration > 10_000L) 5_000_000L else 1_000_000L
             val bmp = retriever.getFrameAtTime(frameTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: retriever.getFrameAtTime(0L)
             if (bmp != null) {
-                val tf = File(movieDir(ctx), "thumb_$id.jpg")
+                val tf = File(thumbDir(ctx), "thumb_$id.jpg")
                 val scale = (420f / maxOf(bmp.width, bmp.height).coerceAtLeast(1)).coerceAtMost(1f)
                 val scaled = if (scale < 1f) {
                     Bitmap.createScaledBitmap(
@@ -210,53 +386,47 @@ object OfflineMovieStore {
         return duration to thumbOut
     }
 
-    suspend fun importFromUri(
+    /**
+     * Liên kết trực tiếp video có sẵn trong bộ nhớ điện thoại — KHÔNG copy nhân bản làm nặng app!
+     */
+    suspend fun linkFromDeviceUri(
         ctx: Context,
         uri: Uri,
-        customTitle: String = "",
-        onProgress: (MovieDownloadProgress) -> Unit = {}
+        customTitle: String = ""
     ): Result<OfflineMovieItem> = withContext(Dispatchers.IO) {
         runCatching {
+            runCatching {
+                ctx.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             val id = UUID.randomUUID().toString()
             var displayName = ""
-            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                if (c.moveToFirst()) displayName = c.getString(0).orEmpty()
+            var sizeBytes = 0L
+            ctx.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    displayName = c.getString(0).orEmpty()
+                    if (!c.isNull(1)) sizeBytes = c.getLong(1)
+                }
+            }
+            if (sizeBytes <= 0L) {
+                sizeBytes = ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.coerceAtLeast(0L) } ?: 0L
             }
             val rawName = displayName.ifBlank { uri.lastPathSegment?.substringAfterLast('/').orEmpty() }
-            val ext = rawName.substringAfterLast('.', "mp4").lowercase().takeIf { it in setOf("mp4", "mkv", "ts", "webm", "mov", "avi") } ?: "mp4"
             val title = customTitle.trim().ifBlank {
                 rawName.substringBeforeLast('.').ifBlank { "Video_${ship32Fmt(System.currentTimeMillis(), "ddMM_HHmm")}" }
             }
-            val outFile = File(movieDir(ctx), "mov_${System.currentTimeMillis()}_$id.$ext")
-            val totalLen = ctx.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
-            onProgress(MovieDownloadProgress(0, 0L, "Đang chép video vào kho offline..."))
-            ctx.contentResolver.openInputStream(uri)?.use { inp ->
-                FileOutputStream(outFile).use { out ->
-                    val buf = ByteArray(32768)
-                    var copied = 0L
-                    var n: Int
-                    while (inp.read(buf).also { n = it } > 0) {
-                        coroutineContext.ensureActive()
-                        out.write(buf, 0, n)
-                        copied += n
-                        val pct = if (totalLen > 0L) ((copied * 100L) / totalLen).toInt().coerceIn(0, 99) else 0
-                        onProgress(MovieDownloadProgress(pct, copied, "Đã chép ${formatSize(copied)}"))
-                    }
-                }
-            } ?: error("Không đọc được file video đã chọn")
-
-            val (dur, thumb) = extractVideoMetaAndThumb(ctx, outFile, id)
+            val (dur, thumb) = extractVideoMetaAndThumb(ctx, uri, id)
             val item = OfflineMovieItem(
                 id = id,
                 title = title,
-                localPath = outFile.absolutePath,
+                localPath = if (uri.scheme == "file") uri.path.orEmpty() else "",
+                contentUri = uri.toString(),
+                relativeFolder = "Bộ nhớ máy (Liên kết trực tiếp)",
                 thumbPath = thumb,
-                fileSizeBytes = outFile.length(),
+                fileSizeBytes = sizeBytes,
                 durationMs = dur,
                 addedAtMs = System.currentTimeMillis()
             )
             saveAll(ctx, listOf(item) + loadAll(ctx))
-            onProgress(MovieDownloadProgress(100, item.fileSizeBytes, "Hoàn tất!"))
             item
         }
     }
@@ -311,40 +481,44 @@ object OfflineMovieStore {
             val code = conn.responseCode
             if (code !in 200..299) {
                 conn.disconnect()
-                error("Máy chủ từ chối tải (HTTP $code). Hãy thử mở trang web bằng nút bên dưới để bắt link trực tiếp.")
+                error("Máy chủ từ chối tải (HTTP $code). Hãy mở trang web bằng nút bên dưới rồi bấm Play.")
             }
             val contentType = conn.contentType.orEmpty().lowercase()
             val finalUrl = conn.url.toString()
             val isM3u8 = finalUrl.substringBefore('?').endsWith(".m3u8", true) ||
                 contentType.contains("mpegurl") || contentType.contains("x-mpegurl")
 
-            val outFile: File
+            val stamp = ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")
+            val target: PublicOutputTarget
+            var finalBytes = 0L
+
             if (isM3u8) {
                 val playlistText = conn.inputStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
-                outFile = File(movieDir(ctx), "mov_${System.currentTimeMillis()}_$id.ts")
+                target = openPublicDownloadTarget(ctx, "${title}_$stamp.ts", "video/mp2t")
                 try {
-                    downloadHlsToTs(finalUrl, playlistText, referer, outFile, onProgress)
+                    finalBytes = downloadHlsToStream(finalUrl, playlistText, referer, target.outputStream, onProgress)
+                    target.markComplete()
                 } catch (e: Throwable) {
-                    if (outFile.exists()) outFile.delete()
+                    target.cleanupOnFail()
                     throw e
                 }
             } else {
                 if (contentType.contains("text/html")) {
                     conn.disconnect()
-                    error("Đây là link trang web HTML, chưa phải link file video. Bấm \"Mở web tự bắt link phim\" rồi bấm Play video trên trang để app tự bắt link tải!")
+                    error("Đây là link trang web HTML. Bấm \"Mở web tự bắt link phim\" rồi nhấn Play video để bắt link tải!")
                 }
-                val ext = when {
-                    finalUrl.substringBefore('?').endsWith(".mkv", true) -> "mkv"
-                    finalUrl.substringBefore('?').endsWith(".webm", true) -> "webm"
-                    finalUrl.substringBefore('?').endsWith(".ts", true) -> "ts"
-                    else -> "mp4"
+                val (ext, mime) = when {
+                    finalUrl.substringBefore('?').endsWith(".mkv", true) -> "mkv" to "video/x-matroska"
+                    finalUrl.substringBefore('?').endsWith(".webm", true) -> "webm" to "video/webm"
+                    finalUrl.substringBefore('?').endsWith(".ts", true) -> "ts" to "video/mp2t"
+                    else -> "mp4" to "video/mp4"
                 }
-                outFile = File(movieDir(ctx), "mov_${System.currentTimeMillis()}_$id.$ext")
+                target = openPublicDownloadTarget(ctx, "${title}_$stamp.$ext", mime)
                 val totalLen = conn.contentLengthLong
                 try {
                     conn.inputStream.use { inp ->
-                        FileOutputStream(outFile).use { out ->
+                        BufferedOutputStream(target.outputStream, 65536).use { out ->
                             val buf = ByteArray(32768)
                             var downloaded = 0L
                             var n: Int
@@ -353,50 +527,61 @@ object OfflineMovieStore {
                                 out.write(buf, 0, n)
                                 downloaded += n
                                 val pct = if (totalLen > 0L) ((downloaded * 100L) / totalLen).toInt().coerceIn(0, 99) else 0
-                                val msg = if (totalLen > 0L) "Đang tải: ${formatSize(downloaded)} / ${formatSize(totalLen)} ($pct%)"
-                                else "Đang tải: ${formatSize(downloaded)}"
+                                val msg = if (totalLen > 0L) "Đang lưu Download/$PUBLIC_SUBFOLDER: ${formatSize(downloaded)} / ${formatSize(totalLen)} ($pct%)"
+                                else "Đang lưu Download/$PUBLIC_SUBFOLDER: ${formatSize(downloaded)}"
                                 onProgress(MovieDownloadProgress(pct, downloaded, msg))
                             }
+                            out.flush()
+                            finalBytes = downloaded
                         }
                     }
+                    target.markComplete()
                 } catch (e: Throwable) {
-                    if (outFile.exists()) outFile.delete()
+                    target.cleanupOnFail()
                     throw e
                 } finally {
                     conn.disconnect()
                 }
             }
 
-            require(outFile.exists() && outFile.length() > 10_240L) { "File tải về trống hoặc bị chặn bởi máy chủ." }
-            onProgress(MovieDownloadProgress(99, outFile.length(), "Đang tạo ảnh bìa & kiểm tra thời lượng..."))
-            val (dur, thumb) = extractVideoMetaAndThumb(ctx, outFile, id)
+            require(finalBytes > 10_240L) {
+                target.cleanupOnFail()
+                "File tải về trống hoặc bị chặn bởi máy chủ."
+            }
+
+            val playableUri = target.contentUri ?: Uri.fromFile(File(target.filePath))
+            onProgress(MovieDownloadProgress(99, finalBytes, "Đang tạo ảnh bìa & kiểm tra thời lượng..."))
+            val (dur, thumb) = extractVideoMetaAndThumb(ctx, playableUri, id)
+            val resolvedLocalPath = if (File(target.filePath).exists()) target.filePath else ""
+
             val item = OfflineMovieItem(
                 id = id,
                 title = title,
                 sourceUrl = cleanUrl,
-                localPath = outFile.absolutePath,
+                localPath = resolvedLocalPath,
+                contentUri = target.contentUri?.toString().orEmpty(),
+                relativeFolder = "Download/$PUBLIC_SUBFOLDER",
                 thumbPath = thumb,
-                fileSizeBytes = outFile.length(),
+                fileSizeBytes = finalBytes,
                 durationMs = dur,
                 addedAtMs = System.currentTimeMillis()
             )
             saveAll(ctx, listOf(item) + loadAll(ctx))
-            onProgress(MovieDownloadProgress(100, item.fileSizeBytes, "Tải xong (${formatSize(item.fileSizeBytes)})!"))
+            onProgress(MovieDownloadProgress(100, finalBytes, "Đã lưu vào Download/$PUBLIC_SUBFOLDER (${formatSize(finalBytes)})!"))
             item
         }
     }
 
-    private suspend fun downloadHlsToTs(
+    private suspend fun downloadHlsToStream(
         basePlaylistUrl: String,
         rawPlaylist: String,
         referer: String,
-        outFile: File,
+        rawOutStream: OutputStream,
         onProgress: (MovieDownloadProgress) -> Unit
-    ) {
+    ): Long {
         var currentUrl = basePlaylistUrl
         var text = rawPlaylist
 
-        // Nếu là Master Playlist (#EXT-X-STREAM-INF), tự chọn luồng độ phân giải cao nhất
         if (text.contains("#EXT-X-STREAM-INF")) {
             val lines = text.lines()
             var bestBw = -1L
@@ -461,7 +646,7 @@ object OfflineMovieStore {
 
         require(segments.isNotEmpty()) { "Không tìm thấy phân đoạn video nào trong link m3u8" }
         var downloadedBytes = 0L
-        BufferedOutputStream(FileOutputStream(outFile), 65536).use { out ->
+        BufferedOutputStream(rawOutStream, 65536).use { out ->
             segments.forEachIndexed { idx, segUrl ->
                 coroutineContext.ensureActive()
                 val sConn = openStreamConn(segUrl, referer)
@@ -490,11 +675,12 @@ object OfflineMovieStore {
                     MovieDownloadProgress(
                         percent = pct,
                         downloadedBytes = downloadedBytes,
-                        detail = "Đang tải đoạn ${idx + 1}/${segments.size} • ${formatSize(downloadedBytes)} ($pct%)"
+                        detail = "Đang lưu Download/$PUBLIC_SUBFOLDER • Đoạn ${idx + 1}/${segments.size} (${formatSize(downloadedBytes)} • $pct%)"
                     )
                 )
             }
             out.flush()
         }
+        return downloadedBytes
     }
 }
