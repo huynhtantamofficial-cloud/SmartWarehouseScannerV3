@@ -19,6 +19,7 @@ object ExcelTableImageExporter {
 
     private fun sortClean(items: List<SearchTargetItem>): List<SearchTargetItem> =
         items.sortedWith(compareBy(
+            { it.found },
             { tRegex.matches(it.code.trim()) },
             {
                 val m = tRegex.matchEntire(it.code.trim())
@@ -79,8 +80,8 @@ object ExcelTableImageExporter {
 
     private fun renderBmp(dLbl: String, items: List<SearchTargetItem>, mode: ExportImageMode): Bitmap {
         val w = 1120
-        val cols = intArrayOf(0, 70, 140, 440, 760, w)
-        val hdr = arrayOf("✓", "STT", "Mã vật tư", "Trạng thái / Giờ", "Ghi chú")
+        val cols = intArrayOf(0, 70, 140, 460, 700, w)
+        val hdr = arrayOf("✓", "STT", "Mã vật tư", "Trạng thái", "Ghi chú")
         val h = 166 + maxOf(items.size, 1) * 54 + 16
         val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -115,7 +116,6 @@ object ExcelTableImageExporter {
             return bmp
         }
 
-        val tf = SimpleDateFormat("HH:mm dd/MM", Locale.getDefault())
         val green = Color.parseColor("#2E7D32")
         val red = Color.parseColor("#D32F2F")
         val dark = Color.parseColor("#111111")
@@ -123,7 +123,7 @@ object ExcelTableImageExporter {
         items.forEachIndexed { idx, it ->
             val y0 = (166 + idx * 54).toFloat()
             val y1 = y0 + 54f
-            p.color = if (!it.found) Color.parseColor("#FFF5F5") else if (idx % 2 == 0) Color.WHITE else Color.parseColor("#F5F5F5")
+            p.color = if (!it.found) Color.parseColor("#FFEBEE") else if (idx % 2 == 0) Color.WHITE else Color.parseColor("#F5F5F5")
             c.drawRect(0f, y0, w.toFloat(), y1, p)
             c.drawLine(0f, y1, w.toFloat(), y1, lp)
 
@@ -131,20 +131,21 @@ object ExcelTableImageExporter {
             p.typeface = Typeface.DEFAULT_BOLD; p.textSize = 24f
             c.drawText(if (it.found) "☑" else "☐", 20f, y0 + 36f, p)
 
-            p.color = dark; p.typeface = Typeface.DEFAULT; p.textSize = 20f
+            p.color = if (it.found) dark else red
+            p.typeface = Typeface.DEFAULT; p.textSize = 20f
             c.drawText("${idx + 1}", cols[1] + 12f, y0 + 35f, p)
 
             p.color = if (it.found) dark else red
             p.typeface = Typeface.DEFAULT_BOLD
-            c.drawText(fit(it.code, p, 280f), cols[2] + 10f, y0 + 35f, p)
+            c.drawText(fit(it.code, p, 300f), cols[2] + 10f, y0 + 35f, p)
 
             p.color = if (it.found) green else red
-            val dt = if (it.found && it.foundAtMs > 0L) " • ${tf.format(Date(it.foundAtMs))}" else ""
-            c.drawText(fit(if (it.found) "OK$dt" else "", p, 300f), cols[3] + 10f, y0 + 35f, p)
+            p.typeface = Typeface.DEFAULT_BOLD
+            c.drawText(if (it.found) "OK" else "", cols[3] + 10f, y0 + 35f, p)
 
             p.color = if (it.found) Color.parseColor("#333333") else red
             p.typeface = Typeface.DEFAULT
-            c.drawText(fit(it.note.ifBlank { "-" }, p, 340f), cols[4] + 10f, y0 + 35f, p)
+            c.drawText(fit(it.note.ifBlank { "-" }, p, 400f), cols[4] + 10f, y0 + 35f, p)
         }
         return bmp
     }
