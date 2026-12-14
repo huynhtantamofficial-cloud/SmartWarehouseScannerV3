@@ -10,13 +10,15 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.media.MediaPlayer
-import android.view.ViewGroup
+import android.os.Build
 import android.view.TextureView
+import android.view.WindowManager
 import android.webkit.*
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -32,14 +34,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.zIndex
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -89,10 +93,15 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
     }
     val filtered = remember(movies, query) { movies.filter { it.matchesQuery(query) } }
 
-    Dialog(
-        onDismissRequest = { if (activePlayerMovie != null) activePlayerMovie = null else onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
-    ) {
+    BackHandler {
+        if (activePlayerMovie != null) {
+            activePlayerMovie = null
+        } else {
+            onDismiss()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().zIndex(10f)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Box(Modifier.fillMaxSize()) {
                 // Màn hình danh sách Kho Phim Offline
@@ -712,21 +721,66 @@ private fun WebVideoSnifferDialog(
     }
 }
 
-private fun applyVideoAspectMatrix(tv: TextureView, videoW: Int, videoH: Int) {
+private enum class VideoScaleMode(val label: String) {
+    FIT("Vừa khung"),
+    FILL("Tràn viền"),
+    STRETCH("Kéo đầy")
+}
+
+private fun applyVideoAspectMatrix(tv: TextureView, videoW: Int, videoH: Int, mode: VideoScaleMode) {
     val viewW = tv.width.toFloat()
     val viewH = tv.height.toFloat()
     if (viewW <= 0f || viewH <= 0f || videoW <= 0 || videoH <= 0) return
-    val scaleX = viewW / videoW.toFloat()
-    val scaleY = viewH / videoH.toFloat()
-    val scale = minOf(scaleX, scaleY)
-    val scaledW = videoW * scale
-    val scaledH = videoH * scale
-    val dx = (viewW - scaledW) / 2f
-    val dy = (viewH - scaledH) / 2f
     val m = Matrix()
-    m.setScale(scaledW / viewW, scaledH / viewH)
-    m.postTranslate(dx, dy)
+    when (mode) {
+        VideoScaleMode.STRETCH -> {
+            m.reset()
+        }
+        VideoScaleMode.FIT -> {
+            val scale = minOf(viewW / videoW.toFloat(), viewH / videoH.toFloat())
+            val scaledW = videoW * scale
+            val scaledH = videoH * scale
+            m.setScale(scaledW / viewW, scaledH / viewH)
+            m.postTranslate((viewW - scaledW) / 2f, (viewH - scaledH) / 2f)
+        }
+        VideoScaleMode.FILL -> {
+            val scale = maxOf(viewW / videoW.toFloat(), viewH / videoH.toFloat())
+            val scaledW = videoW * scale
+            val scaledH = videoH * scale
+            m.setScale(scaledW / viewW, scaledH / viewH)
+            m.postTranslate((viewW - scaledW) / 2f, (viewH - scaledH) / 2f)
+        }
+    }
     tv.setTransform(m)
+}
+
+private fun setImmersiveFullscreen(activity: Activity?, enabled: Boolean, prevCutoutMode: Int? = null) {
+    val window = activity?.window ?: return
+    runCatching {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val lp = window.attributes
+            lp.layoutInDisplayCutoutMode = if (enabled) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                } else {
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            } else {
+                prevCutoutMode ?: WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+            }
+            window.attributes = lp
+        }
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (enabled) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
 }
 
 @Composable
@@ -739,10 +793,14 @@ private fun FullScreenTextureVideoPlayer(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var isLandscape by remember { mutableStateOf(true) }
+    var scaleMode by remember { mutableStateOf(VideoScaleMode.FIT) }
     var isPlaying by remember { mutableStateOf(true) }
     var showControls by remember { mutableStateOf(true) }
+    var controlsTick by remember { mutableIntStateOf(0) }
     var currentPosMs by remember { mutableLongStateOf(if (movie.isCompleted()) 0L else movie.lastPositionMs) }
     var totalDurMs by remember { mutableLongStateOf(movie.durationMs) }
+    var isSeeking by remember { mutableStateOf(false) }
+    var seekDraftMs by remember { mutableLongStateOf(0L) }
     var playbackSpeed by remember { mutableFloatStateOf(1.0f) }
     var playerError by remember { mutableStateOf<String?>(null) }
     var resumeBanner by remember {
@@ -751,43 +809,14 @@ private fun FullScreenTextureVideoPlayer(
         )
     }
 
-    val hostView = LocalView.current
     val mediaPlayerHolder = remember { arrayOfNulls<MediaPlayer>(1) }
     val surfaceHolder = remember { arrayOfNulls<android.view.Surface>(1) }
     val textureViewHolder = remember { arrayOfNulls<TextureView>(1) }
     val videoSizeHolder = remember { intArrayOf(0, 0) }
+    val scaleModeRef = remember { arrayOf(VideoScaleMode.FIT) }
     val isPreparedHolder = remember { booleanArrayOf(false) }
 
-    BackHandler {
-        val mp = mediaPlayerHolder[0]
-        if (mp != null && isPreparedHolder[0]) {
-            val p = runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs)
-            val d = runCatching { mp.duration.toLong() }.getOrDefault(totalDurMs)
-            if (p > 0L) OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, p, d)
-        }
-        onDismiss()
-    }
-
-    DisposableEffect(activity) {
-        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        onDispose {
-            activity?.requestedOrientation = prevOrientation
-        }
-    }
-
-    LaunchedEffect(isLandscape) {
-        activity?.requestedOrientation = if (isLandscape) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-        }
-        val win = (hostView.parent as? DialogWindowProvider)?.window
-        win?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        delay(180L)
-        win?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        textureViewHolder[0]?.let { applyVideoAspectMatrix(it, videoSizeHolder[0], videoSizeHolder[1]) }
-    }
+    scaleModeRef[0] = scaleMode
 
     fun persistNow() {
         val mp = mediaPlayerHolder[0]
@@ -800,6 +829,57 @@ private fun FullScreenTextureVideoPlayer(
         if (pos > 0L) {
             currentPosMs = pos
             OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, pos, dur)
+        }
+    }
+
+    fun exitPlayer() {
+        persistNow()
+        onDismiss()
+    }
+
+    BackHandler { exitPlayer() }
+
+    // Vào chế độ toàn màn hình thực (ẩn thanh trạng thái + thanh điều hướng + tràn tai thỏ + giữ sáng màn hình)
+    DisposableEffect(activity) {
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val prevCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            activity?.window?.attributes?.layoutInDisplayCutoutMode
+        } else null
+        setImmersiveFullscreen(activity, enabled = true)
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose {
+            setImmersiveFullscreen(activity, enabled = false, prevCutoutMode = prevCutout)
+            activity?.requestedOrientation = prevOrientation
+        }
+    }
+
+    // Xoay ngang / dọc & ép ẩn lại thanh hệ thống sau khi xoay (HyperOS / MIUI)
+    LaunchedEffect(isLandscape) {
+        activity?.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+        setImmersiveFullscreen(activity, enabled = true)
+        delay(220L)
+        setImmersiveFullscreen(activity, enabled = true)
+        textureViewHolder[0]?.let { tv ->
+            tv.post { applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1], scaleModeRef[0]) }
+        }
+    }
+
+    // Cập nhật tỷ lệ khung hình ngay khi đổi Vừa khung / Tràn viền / Kéo đầy
+    LaunchedEffect(scaleMode) {
+        textureViewHolder[0]?.let { tv ->
+            tv.post { applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1], scaleMode) }
+        }
+    }
+
+    // Tự ẩn thanh điều khiển sau 4 giây khi đang phát
+    LaunchedEffect(showControls, isPlaying, isSeeking, controlsTick) {
+        if (showControls && isPlaying && !isSeeking && playerError == null) {
+            delay(4000L)
+            showControls = false
         }
     }
 
@@ -824,6 +904,8 @@ private fun FullScreenTextureVideoPlayer(
                     runCatching { mp.pause() }
                     isPlaying = false
                 }
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                setImmersiveFullscreen(activity, enabled = true)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -837,7 +919,7 @@ private fun FullScreenTextureVideoPlayer(
         while (true) {
             delay(1000L)
             val mp = mediaPlayerHolder[0]
-            if (mp != null && isPreparedHolder[0]) {
+            if (mp != null && isPreparedHolder[0] && !isSeeking) {
                 val p = runCatching { mp.currentPosition.toLong() }.getOrDefault(currentPosMs)
                 val d = runCatching { mp.duration.toLong() }.getOrDefault(totalDurMs)
                 if (d > 0L) totalDurMs = d
@@ -861,11 +943,22 @@ private fun FullScreenTextureVideoPlayer(
         val target = (currentPosMs + deltaMs).coerceIn(0L, maxD)
         runCatching { mp.seekTo(target.toInt()) }
         currentPosMs = target
+        controlsTick++
         OfflineMovieStore.updatePlaybackProgress(ctx, movie.id, target, totalDurMs)
     }
 
     Box(
-        Modifier.fillMaxSize().background(Color.Black).clickable { showControls = !showControls },
+        Modifier
+            .fillMaxSize()
+            .zIndex(20f)
+            .background(Color.Black)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                showControls = !showControls
+                if (showControls) controlsTick++
+            },
         contentAlignment = Alignment.Center
     ) {
         AndroidView(
@@ -875,7 +968,7 @@ private fun FullScreenTextureVideoPlayer(
                     val tv = this
                     textureViewHolder[0] = tv
                     addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                        applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1])
+                        tv.post { applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1], scaleModeRef[0]) }
                     }
                     surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                         override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
@@ -895,13 +988,15 @@ private fun FullScreenTextureVideoPlayer(
                                     setOnVideoSizeChangedListener { _, vw, vh ->
                                         videoSizeHolder[0] = vw
                                         videoSizeHolder[1] = vh
-                                        applyVideoAspectMatrix(tv, vw, vh)
+                                        tv.post { applyVideoAspectMatrix(tv, vw, vh, scaleModeRef[0]) }
                                     }
                                     setOnPreparedListener { readyMp ->
                                         isPreparedHolder[0] = true
                                         val dur = readyMp.duration.toLong()
                                         if (dur > 0L) totalDurMs = dur
-                                        applyVideoAspectMatrix(tv, readyMp.videoWidth, readyMp.videoHeight)
+                                        videoSizeHolder[0] = readyMp.videoWidth
+                                        videoSizeHolder[1] = readyMp.videoHeight
+                                        tv.post { applyVideoAspectMatrix(tv, readyMp.videoWidth, readyMp.videoHeight, scaleModeRef[0]) }
                                         val startAt = (if (movie.isCompleted()) 0L else (currentPosMs - 2000L)).coerceAtLeast(0L)
                                         if (startAt > 0L) {
                                             readyMp.seekTo(startAt.toInt())
@@ -914,12 +1009,14 @@ private fun FullScreenTextureVideoPlayer(
                                     }
                                     setOnCompletionListener {
                                         isPlaying = false
+                                        showControls = true
                                         val endDur = totalDurMs.coerceAtLeast(currentPosMs)
                                         currentPosMs = endDur
                                         OfflineMovieStore.updatePlaybackProgress(context, movie.id, endDur, endDur)
                                     }
                                     setOnErrorListener { _, what, extra ->
                                         playerError = "Định dạng video chưa hỗ trợ phát trực tiếp (mã $what/$extra). Hãy bấm nút \"Mở ngoài\" bằng VLC/MX Player."
+                                        showControls = true
                                         true
                                     }
                                     prepareAsync()
@@ -927,11 +1024,12 @@ private fun FullScreenTextureVideoPlayer(
                                 mediaPlayerHolder[0] = mp
                             }.onFailure { e ->
                                 playerError = "Lỗi mở video: ${e.message}"
+                                showControls = true
                             }
                         }
 
                         override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                            applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1])
+                            tv.post { applyVideoAspectMatrix(tv, videoSizeHolder[0], videoSizeHolder[1], scaleModeRef[0]) }
                         }
 
                         override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
@@ -970,7 +1068,7 @@ private fun FullScreenTextureVideoPlayer(
             Surface(
                 shape = RoundedCornerShape(50),
                 color = Color(0xCC1B5E20),
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 56.dp)
+                modifier = Modifier.align(Alignment.TopCenter).padding(top = 54.dp)
             ) {
                 Text(msg, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
             }
@@ -978,15 +1076,16 @@ private fun FullScreenTextureVideoPlayer(
 
         if (showControls) {
             Row(
-                Modifier.align(Alignment.TopCenter)
+                Modifier
+                    .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .background(Color(0xAA000000))
-                    .statusBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .background(Brush.verticalGradient(listOf(Color(0xCC000000), Color.Transparent)))
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                IconButton(onClick = { persistNow(); onDismiss() }) {
+                IconButton(onClick = { exitPlayer() }, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Thoát", tint = Color.White)
                 }
                 Text(
@@ -1000,12 +1099,34 @@ private fun FullScreenTextureVideoPlayer(
                 )
                 Surface(
                     onClick = {
+                        scaleMode = when (scaleMode) {
+                            VideoScaleMode.FIT -> VideoScaleMode.FILL
+                            VideoScaleMode.FILL -> VideoScaleMode.STRETCH
+                            VideoScaleMode.STRETCH -> VideoScaleMode.FIT
+                        }
+                        controlsTick++
+                    },
+                    shape = RoundedCornerShape(50),
+                    color = Color(0xFF00695C)
+                ) {
+                    Row(
+                        Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Default.AspectRatio, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Text(scaleMode.label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Surface(
+                    onClick = {
                         playbackSpeed = when (playbackSpeed) {
                             1.0f -> 1.25f
                             1.25f -> 1.5f
                             1.5f -> 2.0f
                             else -> 1.0f
                         }
+                        controlsTick++
                         val mp = mediaPlayerHolder[0]
                         if (mp != null && isPreparedHolder[0]) {
                             runCatching { mp.playbackParams = mp.playbackParams.setSpeed(playbackSpeed) }
@@ -1017,19 +1138,25 @@ private fun FullScreenTextureVideoPlayer(
                     Text(
                         String.format(Locale.US, "%.2gx", playbackSpeed),
                         color = Color.White,
-                        fontSize = 11.5.sp,
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                     )
                 }
-                IconButton(onClick = {
-                    persistNow()
-                    OfflineMovieStore.openInExternalPlayer(ctx, movie)
-                }) {
-                    Icon(Icons.Default.OpenInNew, "Mở ngoài", tint = Color.White)
+                IconButton(
+                    onClick = {
+                        persistNow()
+                        OfflineMovieStore.openInExternalPlayer(ctx, movie)
+                    },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, "Mở ngoài", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
-                IconButton(onClick = { isLandscape = !isLandscape }) {
-                    Icon(Icons.Default.ScreenRotation, "Xoay màn hình", tint = Color.White)
+                IconButton(
+                    onClick = { isLandscape = !isLandscape; controlsTick++ },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(Icons.Default.ScreenRotation, "Xoay màn hình", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
             }
 
@@ -1040,10 +1167,10 @@ private fun FullScreenTextureVideoPlayer(
                     horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
                     FilledTonalIconButton(
-                        onClick = { seekRelative(-15_000L) },
+                        onClick = { seekRelative(-10_000L) },
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Replay10, "Lùi 15s", modifier = Modifier.size(26.dp))
+                        Icon(Icons.Default.Replay10, "Lùi 10s", modifier = Modifier.size(26.dp))
                     }
                     Surface(
                         onClick = {
@@ -1056,12 +1183,13 @@ private fun FullScreenTextureVideoPlayer(
                                 } else {
                                     runCatching { mp.start() }
                                     isPlaying = true
+                                    controlsTick++
                                 }
                             }
                         },
                         shape = CircleShape,
                         color = Color(0xDD00E676),
-                        modifier = Modifier.size(64.dp)
+                        modifier = Modifier.size(62.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
@@ -1073,10 +1201,10 @@ private fun FullScreenTextureVideoPlayer(
                         }
                     }
                     FilledTonalIconButton(
-                        onClick = { seekRelative(15_000L) },
+                        onClick = { seekRelative(10_000L) },
                         modifier = Modifier.size(48.dp)
                     ) {
-                        Icon(Icons.Default.Forward10, "Tới 15s", modifier = Modifier.size(26.dp))
+                        Icon(Icons.Default.Forward10, "Tới 10s", modifier = Modifier.size(26.dp))
                     }
                     FilledTonalButton(
                         onClick = { seekRelative(60_000L) },
@@ -1087,36 +1215,63 @@ private fun FullScreenTextureVideoPlayer(
                 }
             }
 
+            val displayPos = if (isSeeking) seekDraftMs else currentPosMs
+            val sliderMax = totalDurMs.coerceAtLeast(1L).toFloat()
             Column(
-                Modifier.align(Alignment.BottomCenter)
+                Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(Color(0xAA000000))
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xCC000000))))
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 12.dp)
             ) {
-                val sliderMax = totalDurMs.coerceAtLeast(1L).toFloat()
                 Slider(
-                    value = currentPosMs.coerceIn(0L, totalDurMs.coerceAtLeast(1L)).toFloat(),
+                    value = displayPos.coerceIn(0L, totalDurMs.coerceAtLeast(1L)).toFloat(),
                     onValueChange = { newVal ->
-                        val target = newVal.toLong()
+                        isSeeking = true
+                        seekDraftMs = newVal.toLong()
+                        controlsTick++
+                    },
+                    onValueChangeFinished = {
+                        val target = seekDraftMs.coerceIn(0L, totalDurMs.coerceAtLeast(1L))
                         currentPosMs = target
                         val mp = mediaPlayerHolder[0]
                         if (mp != null && isPreparedHolder[0]) {
                             runCatching { mp.seekTo(target.toInt()) }
                         }
+                        isSeeking = false
+                        controlsTick++
+                        persistNow()
                     },
-                    onValueChangeFinished = { persistNow() },
                     valueRange = 0f..sliderMax,
                     colors = SliderDefaults.colors(
                         thumbColor = Color(0xFF00E676),
-                        activeTrackColor = Color(0xFF00E676)
+                        activeTrackColor = Color(0xFF00E676),
+                        inactiveTrackColor = Color(0x66FFFFFF)
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().height(34.dp)
                 )
-                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                    Text(OfflineMovieStore.formatTimeMs(currentPosMs), color = Color.White, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                    Text("Tự lưu đoạn xem dở • Lưu ngoài Download", color = Color(0xFF69F0AE), fontSize = 10.5.sp)
-                    Text(OfflineMovieStore.formatTimeMs(totalDurMs), color = Color.LightGray, fontSize = 11.5.sp)
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    Arrangement.SpaceBetween,
+                    Alignment.CenterVertically
+                ) {
+                    Text(
+                        OfflineMovieStore.formatTimeMs(displayPos),
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        "Chạm để ẩn nút • Tự lưu đoạn xem dở",
+                        color = Color(0xFF69F0AE),
+                        fontSize = 10.5.sp
+                    )
+                    Text(
+                        OfflineMovieStore.formatTimeMs(totalDurMs),
+                        color = Color.LightGray,
+                        fontSize = 12.sp
+                    )
                 }
             }
         }

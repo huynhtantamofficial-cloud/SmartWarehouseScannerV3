@@ -178,6 +178,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     }
     val activeZone = zones.firstOrNull { it.recordId == selZoneId }
 
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
             TopAppBar(
@@ -451,10 +452,11 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     promptMatCode?.let { mc -> EditMaterialInfoDialog(initialCode = mc, lockCode = true, dismissLabel = "Bỏ qua", onSaved = { matVer++; noticeMsg = "Đã lưu thông tin liệu [$mc]"; promptMatCode = null }, onDismiss = { promptMatCode = null }) }
     if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
     if (showContainerSign) { ContainerSignDialog(onDismiss = { showContainerSign = false }) }
-    if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
     if (showExcelLookup) { ExcelLookupDialog(onAddCode = { c, n -> vm.addManualItem(ctx, c, n, null, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showInputBox = false }, onDismiss = { showExcelLookup = false }) }
     if (showHistory) {
         DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, { vm.copyUnfoundFromHistory(it, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showHistory = false; showInputBox = false; noticeMsg = "Đã chép mã chưa xong từ ${it.dateLabel}!" }, vm::deleteHistory)
+    }
+    if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
     }
 }
 
