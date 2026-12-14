@@ -394,7 +394,7 @@ fun SalaryCalendarTab(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                QuickActionBtn("Chọn ca/giờ", Icons.Default.AccessTimeFilled, SalaryGreen, SalaryGreenBg) {
+                QuickActionBtn("Chọn ca/giờ", Icons.Default.Schedule, SalaryGreen, SalaryGreenBg) {
                     showDayDialog = true
                 }
                 QuickActionBtn("Bấm thẻ", Icons.Default.CameraAlt, Color(0xFF0288D1), Color(0xFFE1F5FE)) {
