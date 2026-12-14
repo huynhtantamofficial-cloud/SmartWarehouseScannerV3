@@ -85,7 +85,7 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                     Text("Gửi Liệu 32 (VSIP 2)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp, modifier = Modifier.weight(1f))
-                    MasterCatalog.getPending(ctx).size.let { pCnt -> Surface(onClick = { showAiAsk = true }, shape = RoundedCornerShape(50), color = if (pCnt > 0) Color(0xFFFF6F00) else Color(0xFF2E7D32)) { Text(if (pCnt > 0) "AI ($pCnt)" else "AI ✓", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) } }
+                    val catVer by MasterCatalog.version.collectAsState(); val pCnt = remember(catVer) { MasterCatalog.getPending(ctx).size }; Surface(onClick = { showAiAsk = true }, shape = RoundedCornerShape(50), color = if (pCnt > 0) Color(0xFFFF6F00) else Color(0xFF2E7D32)) { Text(if (pCnt > 0) "32/ĐA ($pCnt)" else "32/ĐA", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) }
                     IconButton(onClick = { showAi = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.BugReport, "Trợ lý AI", tint = if (AppAiMonitor.hasCrash(ctx)) Color(0xFFFF5252) else Color(0xFF69F0AE)) }
                     IconButton(onClick = { showStorage = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Storage, "Dọn bộ nhớ", tint = Color.White) }
                     IconButton(onClick = { showExport = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.FileDownload, "Xuất Excel", tint = Color.White) }
@@ -382,7 +382,15 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                                             }
                                             }
                                             Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface)
+                                                val catMatch = if (it.code.isNotBlank()) MasterCatalog.find(ctx, it.code) else null
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f, fill = false))
+                                                    if (catMatch?.status == "DONG_AN") {
+                                                        Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFD32F2F)) {
+                                                            Text("⚠ ĐỒNG AN", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                                        }
+                                                    }
+                                                }
                                                 val sub = buildList { add(it.packType.label); if (it.boxNo.isNotBlank()) add("Thùng: ${it.boxNo}"); if (it.qty.isNotBlank()) add("SL: ${it.qty}") else if (it.packType.isCustomDoc) add("Không cần SL") }.joinToString(" • ")
                                                 Text(sub, fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
                                                 if (it.note.isNotBlank()) Text(it.note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -599,6 +607,9 @@ private fun EditShip32ItemDialog(item: Ship32Item, onSave: (Ship32Item) -> Unit,
                     PackType.entries.forEach { t -> FilterChip(selected = packType == t, onClick = { packType = t }, label = { Text(t.label, fontSize = 11.5.sp) }) }
                 }
                 OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã hàng / Tên đơn (Tờ BOM, VPP...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                if (!packType.isCustomDoc) {
+                    CatalogStatusBanner(rawCode = code)
+                }
                 if (packType == PackType.LOOSE) {
                     OutlinedTextField(value = boxNo, onValueChange = { boxNo = it }, label = { Text("Số thùng ghi bên ngoài") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }

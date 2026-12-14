@@ -27,6 +27,7 @@ import com.smartwarehouse.scanner.database.CartonEntity
 import com.smartwarehouse.scanner.database.CartonStatus
 import com.smartwarehouse.scanner.inventory.DuplicatePlan
 import com.smartwarehouse.scanner.inventory.LabelImageStore
+import com.smartwarehouse.scanner.ui.search.CatalogStatusBanner
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -300,6 +301,7 @@ private fun ManualCartonDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã Code *") }, singleLine = true)
+                CatalogStatusBanner(rawCode = code)
                 OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng (VD: 10000 PCS)") }, singleLine = true)
                 OutlinedTextField(value = po, onValueChange = { po = it }, label = { Text("Số PO") }, singleLine = true)
                 OutlinedTextField(value = lot, onValueChange = { lot = it }, label = { Text("Số Lot") }, singleLine = true)
@@ -378,6 +380,7 @@ private fun CartonEditDialog(c: CartonEntity, onDismiss: () -> Unit, onSave: (Ca
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã Code") })
+                CatalogStatusBanner(rawCode = code)
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Tên SP") })
                 OutlinedTextField(value = spec, onValueChange = { spec = it }, label = { Text("Quy cách") })
                 OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng") })

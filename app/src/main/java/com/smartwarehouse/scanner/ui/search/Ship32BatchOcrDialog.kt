@@ -602,21 +602,9 @@ fun Ship32BatchOcrDialog(
                     }
 
                     if (activeStep == 0 && !isCustomDoc && values[0].length >= 2) {
+                        CatalogStatusBanner(rawCode = values[0])
                         val exact = MasterCatalog.find(ctx, values[0])
-                        if (exact != null) Text(
-                            when (exact.status) {
-                                "HANG_32" -> "✓ Đúng Hàng 32" + (if (exact.group.isNotBlank()) " (${exact.group})" else "")
-                                "DONG_AN" -> "⚠ CẢNH BÁO: Mã thuộc Kho Đồng An!"
-                                else -> "? Mã đang chờ duyệt (AI Hỏi)"
-                            },
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = when (exact.status) {
-                                "HANG_32" -> Color(0xFF2E7D32)
-                                "DONG_AN" -> Color(0xFFC62828)
-                                else -> Color(0xFFE65100)
-                            }
-                        ) else {
+                        if (exact == null) {
                             val sugs = MasterCatalog.suggest(ctx, values[0], 4)
                             if (sugs.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 sugs.forEach { sg ->

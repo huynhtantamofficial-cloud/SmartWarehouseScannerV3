@@ -352,6 +352,7 @@ fun EditMaterialInfoDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = code, onValueChange = { if (!lockCode) code = it }, readOnly = lockCode, label = { Text("Mã hàng *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                CatalogStatusBanner(rawCode = code)
                 OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Mô tả đặc điểm / số lượng") }, placeholder = { Text("VD: liệu IC - 5000 thùng to vừa", fontSize = 12.sp) }, minLines = 2, maxLines = 3, modifier = Modifier.fillMaxWidth())
 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

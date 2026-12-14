@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -188,7 +188,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 actions = {
                     IconButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
                     IconButton(onClick = { showManualAdd = !showManualAdd }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
-                    var showSalary by remember { mutableStateOf(false) }; if (showSalary) SalaryMainDialog(onDismiss = { showSalary = false }); IconButton(onClick = { showSalary = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Payments, "Tính lương") }; IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
+                    val pendCat = remember(catVer) { MasterCatalog.getPending(ctx).size }; Surface(onClick = { showCatalogMgr = true }, shape = RoundedCornerShape(50), color = if (pendCat > 0) Color(0xFFFF6F00) else Color(0xFF1B5E20)) { Text(if (pendCat > 0) "32/ĐA ($pendCat)" else "32/ĐA", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) }; var showSalary by remember { mutableStateOf(false) }; if (showSalary) SalaryMainDialog(onDismiss = { showSalary = false }); IconButton(onClick = { showSalary = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Payments, "Tính lương") }; IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
                     if (session.isActive) {
                         IconButton(onClick = { showInputBox = !showInputBox }, modifier = Modifier.size(36.dp)) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
                         IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Share, "Xuất báo cáo") }
@@ -259,6 +259,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Thêm mã hàng thủ công", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             OutlinedTextField(value = manualCode, onValueChange = { manualCode = it }, label = { Text("Mã hàng *") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                            CatalogStatusBanner(rawCode = manualCode, onOpenCatalog = { showCatalogMgr = true })
                             OutlinedTextField(value = manualNote, onValueChange = { manualNote = it }, label = { Text("Ghi chú (tùy chọn)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.weight(1f)) { Icon(Icons.Default.Collections, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("Chọn 20-30 ảnh", fontSize = 11.5.sp) }
@@ -286,6 +287,34 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                             }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp), modifier = Modifier.height(28.dp)) { Text("Copy Prompt", fontSize = 11.sp) }
                         }
                         OutlinedTextField(value = rawText, onValueChange = { rawText = it }, placeholder = { Text("Mỗi dòng 1 mã hàng...") }, modifier = Modifier.fillMaxWidth().heightIn(min = 76.dp, max = 120.dp))
+                        if (rawText.trim().length >= 3) {
+                            val (h32List, daList, unkList) = remember(rawText, catVer) { MasterCatalog.inspectTextCodes(ctx, rawText) }
+                            if (h32List.isNotEmpty() || daList.isNotEmpty() || unkList.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = if (daList.isNotEmpty()) Color(0xFFFFEBEE) else Color(0xFFE8F5E9),
+                                    border = BorderStroke(1.dp, if (daList.isNotEmpty()) Color(0xFFD32F2F) else Color(0xFF4CAF50)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Text(
+                                            "Phân loại nhanh: ✓ ${h32List.size} Hàng 32 • ⚠ ${daList.size} Đồng An • ? ${unkList.size} chưa phân loại",
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (daList.isNotEmpty()) Color(0xFFB71C1C) else Color(0xFF1B5E20)
+                                        )
+                                        if (daList.isNotEmpty()) {
+                                            Text(
+                                                "⚠ Mã Đồng An: " + daList.joinToString(", ") { it.code },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFC62828)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (session.isActive) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { vm.appendToTable(rawText, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); rawText = ""; showInputBox = false; noticeMsg = "Đã cộng thêm!" }, enabled = rawText.trim().isNotEmpty(), modifier = Modifier.weight(1.3f).height(44.dp)) { Text("+ Cộng thêm list", fontSize = 12.sp) }
@@ -323,7 +352,30 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                             Box(Modifier.width(38.dp), contentAlignment = Alignment.Center) { Checkbox(checked = item.found, onCheckedChange = { checked -> editingNoteCode = null; vm.toggleChecked(item.code); if (checked) promptMatCode = item.code }, modifier = Modifier.size(32.dp)) }
                             Text("${idx + 1}", color = txtColor, fontSize = 12.sp, modifier = Modifier.width(32.dp))
-                            Column(Modifier.weight(1f).padding(end = 4.dp)) { Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.clickable { confirmEditCode = item.code }); matMap[item.code.trim().uppercase()]?.let { mi -> val h = listOfNotNull(mi.description.ifBlank { null }, if (mi.photoCount > 1) "[${mi.photoCount} ảnh]" else if (mi.hasAnyPhoto()) "[Ảnh]" else null).joinToString(" "); if (h.isNotEmpty()) Text("ℹ $h", color = Color(0xFF1565C0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { promptMatCode = item.code }) } }
+                            val catEntry = remember(item.code, catVer) { MasterCatalog.find(ctx, item.code) }
+                            Column(Modifier.weight(1f).padding(end = 4.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(item.code, color = txtColor, fontWeight = FontWeight.Bold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textDecoration = if (item.found) TextDecoration.LineThrough else TextDecoration.None, modifier = Modifier.weight(1f, fill = false).clickable { confirmEditCode = item.code })
+                                    if (catEntry != null) {
+                                        val isDa = catEntry.status == "DONG_AN"
+                                        val is32 = catEntry.status == "HANG_32"
+                                        Surface(
+                                            onClick = { showCatalogMgr = true },
+                                            shape = RoundedCornerShape(4.dp),
+                                            color = when { isDa -> Color(0xFFD32F2F); is32 -> Color(0xFF2E7D32); else -> Color(0xFFEF6C00) }
+                                        ) {
+                                            Text(
+                                                when { isDa -> "⚠ ĐA"; is32 -> "32"; else -> "?" },
+                                                color = Color.White,
+                                                fontSize = 9.5.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                matMap[item.code.trim().uppercase()]?.let { mi -> val h = listOfNotNull(mi.description.ifBlank { null }, if (mi.photoCount > 1) "[${mi.photoCount} ảnh]" else if (mi.hasAnyPhoto()) "[Ảnh]" else null).joinToString(" "); if (h.isNotEmpty()) Text("ℹ $h", color = Color(0xFF1565C0), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { promptMatCode = item.code }) }
+                            }
                             Column(Modifier.width(92.dp).padding(end = 6.dp)) {
                                 Text(if (item.found) "ĐÃ CÓ" else "Chưa thấy", color = if (item.found) Color(0xFF69F0AE) else Color(0xFFD32F2F), fontWeight = FontWeight.Bold, fontSize = 11.5.sp)
                                 if (doneTime.isNotEmpty()) Text(doneTime, color = Color(0xFFB9F6CA), fontSize = 10.sp)
@@ -378,12 +430,13 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         AlertDialog(onDismissRequest = { confirmEditCode = null }, title = { Text("Sửa mã hàng?") }, text = { Text("Bạn có chắc muốn sửa mã [$target] không?") }, confirmButton = { Button(onClick = { editingCodeTarget = target; editingCodeText = target; confirmEditCode = null }) { Text("Sửa") } }, dismissButton = { TextButton(onClick = { confirmEditCode = null }) { Text("Hủy") } })
     }
     editingCodeTarget?.let { target ->
-        AlertDialog(onDismissRequest = { editingCodeTarget = null }, title = { Text("Chỉnh sửa mã hàng", fontSize = 16.sp, fontWeight = FontWeight.Bold) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(value = editingCodeText, onValueChange = { editingCodeText = it }, label = { Text("Mã hàng mới") }, singleLine = true, modifier = Modifier.fillMaxWidth()); if (editingCodeText.contains("To") || editingCodeText.contains("TO") || editingCodeText.contains("to")) { OutlinedButton(onClick = { editingCodeText = editingCodeText.replace("To", "T0").replace("TO", "T0").replace("to", "T0") }, modifier = Modifier.fillMaxWidth()) { Text("Sửa nhanh To/TO → T0", fontSize = 12.sp) } } } }, confirmButton = { Button(onClick = { vm.renameCode(target, editingCodeText, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()) { noticeMsg = it }; editingCodeTarget = null }, enabled = editingCodeText.trim().isNotEmpty()) { Text("Lưu") } }, dismissButton = { TextButton(onClick = { editingCodeTarget = null }) { Text("Hủy") } })
+        AlertDialog(onDismissRequest = { editingCodeTarget = null }, title = { Text("Chỉnh sửa mã hàng", fontSize = 16.sp, fontWeight = FontWeight.Bold) }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { OutlinedTextField(value = editingCodeText, onValueChange = { editingCodeText = it }, label = { Text("Mã hàng mới") }, singleLine = true, modifier = Modifier.fillMaxWidth()); CatalogStatusBanner(rawCode = editingCodeText, onOpenCatalog = { showCatalogMgr = true }); if (editingCodeText.contains("To") || editingCodeText.contains("TO") || editingCodeText.contains("to")) { OutlinedButton(onClick = { editingCodeText = editingCodeText.replace("To", "T0").replace("TO", "T0").replace("to", "T0") }, modifier = Modifier.fillMaxWidth()) { Text("Sửa nhanh To/TO → T0", fontSize = 12.sp) } } } }, confirmButton = { Button(onClick = { vm.renameCode(target, editingCodeText, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()) { noticeMsg = it }; editingCodeTarget = null }, enabled = editingCodeText.trim().isNotEmpty()) { Text("Lưu") } }, dismissButton = { TextButton(onClick = { editingCodeTarget = null }) { Text("Hủy") } })
     }
     deletingCode?.let { target ->
         AlertDialog(onDismissRequest = { deletingCode = null }, title = { Text("Xóa mã khỏi list?") }, text = { Text("Xóa mã \"$target\"?") }, confirmButton = { Button(onClick = { vm.removeCode(target); deletingCode = null }, colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)) { Text("Xóa") } }, dismissButton = { TextButton(onClick = { deletingCode = null }) { Text("Hủy") } })
     }
     if (showBackup) { AppBackupDialog(onDismiss = { showBackup = false }) }
+    if (showCatalogMgr) { CatalogManagerDialog(onDismiss = { showCatalogMgr = false }) }
     if (showMatLib) { MaterialInfoLibraryDialog(onChanged = { matVer++ }, onDismiss = { showMatLib = false }) }
     promptMatCode?.let { mc -> EditMaterialInfoDialog(initialCode = mc, lockCode = true, dismissLabel = "Bỏ qua", onSaved = { matVer++; noticeMsg = "Đã lưu thông tin liệu [$mc]"; promptMatCode = null }, onDismiss = { promptMatCode = null }) }
     if (showShip32) { Ship32MainDialog(onDismiss = { showShip32 = false }) }
