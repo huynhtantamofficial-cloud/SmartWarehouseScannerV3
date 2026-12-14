@@ -9,7 +9,14 @@ import java.io.*
 import java.text.SimpleDateFormat
 import java.util.*
 
-enum class PackType(val label: String) { FULL_BOX("Nguyên thùng"), LOOSE("Liệu lẻ") }
+enum class PackType(val label: String, val isCustomDoc: Boolean = false) {
+    FULL_BOX("Nguyên thùng", false),
+    LOOSE("Liệu lẻ", false),
+    BOM_SHEET("Tờ BOM", true),
+    STATIONERY("Văn kiện - VPP", true),
+    MISC_HANDWRITTEN("Hàng tạp / Viết tay", true)
+}
+
 enum class PalletStatus(val label: String) { DRAFT("Đang soạn"), SENT("Đã gửi") }
 
 data class Ship32Item(
@@ -20,8 +27,15 @@ data class Ship32Item(
     val qty: String = "",
     val note: String = "",
     val photoPath: String? = null,
+    val completed: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis()
-)
+) {
+    fun isDone(): Boolean {
+        if (completed) return code.isNotBlank() || note.isNotBlank()
+        if (packType.isCustomDoc) return code.isNotBlank() || note.isNotBlank()
+        return code.isNotBlank() && qty.isNotBlank()
+    }
+}
 
 data class Ship32Pallet(
     val id: String = UUID.randomUUID().toString(),
@@ -72,7 +86,12 @@ object Ship32Store {
                 else -> 0
             }
         }.getOrDefault(0)
-        val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }; BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bd); val swapped = exifDeg == 90 || exifDeg == 270; val effW = if (swapped) bd.outHeight else bd.outWidth; val effH = if (swapped) bd.outWidth else bd.outHeight; val totalDeg = (exifDeg + forceRotateDeg + if (effW > effH) 90 else 0) % 360
+        val bd = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bd)
+        val swapped = exifDeg == 90 || exifDeg == 270
+        val effW = if (swapped) bd.outHeight else bd.outWidth
+        val effH = if (swapped) bd.outWidth else bd.outHeight
+        val totalDeg = (exifDeg + forceRotateDeg + if (effW > effH) 90 else 0) % 360
         val out = File(photoDir(ctx), "s32_${System.currentTimeMillis()}_${(100..999).random()}.jpg")
         if (totalDeg == 0) {
             out.writeBytes(bytes)
@@ -112,14 +131,20 @@ object Ship32Store {
             val iArr = o.optJSONArray("items") ?: JSONArray()
             val items = (0 until iArr.length()).map { j ->
                 val io = iArr.getJSONObject(j)
+                val pt = runCatching { PackType.valueOf(io.optString("packType")) }.getOrDefault(PackType.FULL_BOX)
+                val c = io.optString("code")
+                val q = io.optString("qty")
+                val n = io.optString("note")
+                val comp = io.optBoolean("completed", (c.isNotBlank() && q.isNotBlank()) || (pt.isCustomDoc && (c.isNotBlank() || n.isNotBlank())))
                 Ship32Item(
                     id = io.optString("id").ifBlank { UUID.randomUUID().toString() },
-                    code = io.optString("code"),
-                    packType = runCatching { PackType.valueOf(io.optString("packType")) }.getOrDefault(PackType.FULL_BOX),
+                    code = c,
+                    packType = pt,
                     boxNo = io.optString("boxNo"),
-                    qty = io.optString("qty"),
-                    note = io.optString("note"),
+                    qty = q,
+                    note = n,
                     photoPath = io.optString("photoPath").ifBlank { null },
+                    completed = comp,
                     createdAtMs = io.optLong("createdAtMs")
                 )
             }
@@ -146,7 +171,8 @@ object Ship32Store {
             val iArr = JSONArray()
             p.items.forEach { it ->
                 val io = JSONObject().put("id", it.id).put("code", it.code).put("packType", it.packType.name)
-                    .put("boxNo", it.boxNo).put("qty", it.qty).put("note", it.note).put("createdAtMs", it.createdAtMs)
+                    .put("boxNo", it.boxNo).put("qty", it.qty).put("note", it.note)
+                    .put("completed", it.completed).put("createdAtMs", it.createdAtMs)
                 if (!it.photoPath.isNullOrBlank()) io.put("photoPath", it.photoPath)
                 iArr.put(io)
             }

@@ -14,7 +14,8 @@ object Ship32ExcelExporter {
     fun exportAndShare(ctx: Context, pallets: List<Ship32Pallet>, labelPrefix: String): Result<String> = runCatching {
         if (pallets.isEmpty()) error("Không có dữ liệu để xuất")
         val safe = labelPrefix.replace(Regex("[^A-Za-z0-9_-]"), "_")
-        val name = "GuiLieu32_${safe}_${ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")}.xlsx"
+        val stamp = ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")
+        val name = "GuiLieu32_${safe}_${stamp}.xlsx"
         val uri = saveXlsx(ctx, name, buildXlsxBytes(pallets.sortedBy { it.createdAtMs }))
         val send = Intent(Intent.ACTION_SEND).apply {
             type = MIME_XLSX; putExtra(Intent.EXTRA_STREAM, uri); putExtra(Intent.EXTRA_SUBJECT, name)
@@ -43,29 +44,73 @@ object Ship32ExcelExporter {
     }
 
     private fun buildXlsxBytes(pallets: List<Ship32Pallet>): ByteArray {
-        val widths = intArrayOf(6, 13, 8, 8, 8, 10, 13, 24, 15, 13, 12, 28)
-        val headers = listOf("STT", "Ngày", "Giờ", "Tháng", "Năm", "Pallet", "Trạng thái", "Mã hàng", "Loại", "Số thùng", "Số lượng", "Ghi chú")
+        val widths = intArrayOf(6, 12, 7, 7, 7, 11, 12, 26, 18, 12, 14, 32)
+        val headers = listOf("STT", "Ngày", "Giờ", "Tháng", "Năm", "Pallet", "Trạng thái", "Mã hàng / Nội dung", "Phân loại", "Số thùng", "Số lượng", "Ghi chú")
         val sb = StringBuilder()
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><cols>")
         widths.forEachIndexed { i, w -> sb.append("<col min=\"${i + 1}\" max=\"${i + 1}\" width=\"$w\" customWidth=\"1\"/>") }
         sb.append("</cols><sheetData>")
-        fun rowXml(rNum: Int, vals: List<String>, style: Int) {
-            sb.append("<row r=\"$rNum\">")
+        fun rowXml(rNum: Int, vals: List<String>, rowStyle: Int, qtyStyle: Int = rowStyle) {
+            sb.append("<row r=\"$rNum\" ht=\"22\" customHeight=\"1\">")
             vals.forEachIndexed { c, v ->
                 val ref = "${('A'.code + c).toChar()}$rNum"
-                sb.append("<c r=\"$ref\" t=\"inlineStr\" s=\"$style\"><is><t>${esc(v)}</t></is></c>")
+                val st = if (c == 10) qtyStyle else rowStyle
+                val cleanNum = v.trim().replace(",", "")
+                if (c == 10 && cleanNum.isNotEmpty() && cleanNum.matches(Regex("^\\d+([.]\\d+)?$"))) {
+                    sb.append("<c r=\"$ref\" s=\"$st\"><v>$cleanNum</v></c>")
+                } else {
+                    sb.append("<c r=\"$ref\" t=\"inlineStr\" s=\"$st\"><is><t>${esc(v)}</t></is></c>")
+                }
             }
             sb.append("</row>")
         }
-        rowXml(1, headers, 1)
+        rowXml(1, headers, 1, 1)
         var r = 2; var stt = 1
         pallets.forEach { p ->
             val pName = "Pallet #${p.palletNumber}"
             if (p.items.isEmpty()) {
-                rowXml(r++, listOf("${stt++}", p.dateLabel, p.timeLabel(), p.monthStr(), p.yearStr(), pName, p.status.label, "-", "-", "-", "-", "Chưa ghi mã"), 0)
+                rowXml(r++, listOf("${stt++}", p.dateLabel, p.timeLabel(), p.monthStr(), p.yearStr(), pName, p.status.label, "", "", "", "", "Chưa ghi mã"), 0, 2)
             } else {
                 p.items.forEach { it ->
-                    rowXml(r++, listOf("${stt++}", p.dateLabel, p.timeLabel(), p.monthStr(), p.yearStr(), pName, p.status.label, it.code.ifBlank { "(Chỉ có ảnh)" }, it.packType.label, it.boxNo.ifBlank { "-" }, it.qty.ifBlank { "-" }, it.note.ifBlank { "-" }), 0)
+                    val baseStyle = when (it.packType) {
+                        PackType.BOM_SHEET -> 3
+                        PackType.STATIONERY -> 4
+                        PackType.MISC_HANDWRITTEN -> 5
+                        else -> 0
+                    }
+                    val qtyStyle = when (it.packType) {
+                        PackType.BOM_SHEET -> 6
+                        PackType.STATIONERY -> 7
+                        PackType.MISC_HANDWRITTEN -> 8
+                        else -> 2
+                    }
+                    val titleVal = it.code.ifBlank {
+                        when (it.packType) {
+                            PackType.BOM_SHEET -> "Tờ BOM"
+                            PackType.STATIONERY -> "Văn kiện - Văn phòng phẩm"
+                            PackType.MISC_HANDWRITTEN -> "Hàng tạp / Viết tay"
+                            else -> "(Chỉ có ảnh)"
+                        }
+                    }
+                    rowXml(
+                        r++,
+                        listOf(
+                            "${stt++}",
+                            p.dateLabel,
+                            p.timeLabel(),
+                            p.monthStr(),
+                            p.yearStr(),
+                            pName,
+                            p.status.label,
+                            titleVal,
+                            it.packType.label,
+                            it.boxNo.trim(),
+                            it.qty.trim(),
+                            it.note.trim()
+                        ),
+                        baseStyle,
+                        qtyStyle
+                    )
                 }
             }
         }
@@ -91,5 +136,41 @@ object Ship32ExcelExporter {
     private const val RELS = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"xl/workbook.xml\"/></Relationships>"
     private const val WB = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><workbook xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\"><sheets><sheet name=\"GuiLieu32\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
     private const val WB_RELS = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/><Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/></Relationships>"
-    private const val STYLES = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><fonts count=\"2\"><font><sz val=\"11\"/><name val=\"Calibri\"/></font><font><b/><sz val=\"11\"/><color rgb=\"FFFFFFFF\"/><name val=\"Calibri\"/></font></fonts><fills count=\"3\"><fill><patternFill patternType=\"none\"/></fill><fill><patternFill patternType=\"gray125\"/></fill><fill><patternFill patternType=\"solid\"><fgColor rgb=\"FF1B5E20\"/><bgColor indexed=\"64\"/></fill></fill></fills><borders count=\"2\"><border><left/><right/><top/><bottom/><diagonal/></border><border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border></borders><cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs><cellXfs count=\"2\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\"/><xf numFmtId=\"0\" fontId=\"1\" fillId=\"2\" borderId=\"1\" xfId=\"0\"/></cellXfs></styleSheet>"
+    private const val STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <fonts count="2">
+    <font><sz val="11"/><name val="Calibri"/></font>
+    <font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font>
+  </fonts>
+  <fills count="6">
+    <fill><patternFill patternType="none"/></fill>
+    <fill><patternFill patternType="gray125"/></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FF1B5E20"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFE3F2FD"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFFFF8E1"/><bgColor indexed="64"/></patternFill></fill>
+    <fill><patternFill patternType="solid"><fgColor rgb="FFF3E5F5"/><bgColor indexed="64"/></patternFill></fill>
+  </fills>
+  <borders count="2">
+    <border><left/><right/><top/><bottom/><diagonal/></border>
+    <border>
+      <left style="thin"><color rgb="FFBDBDBD"/></left>
+      <right style="thin"><color rgb="FFBDBDBD"/></right>
+      <top style="thin"><color rgb="FFBDBDBD"/></top>
+      <bottom style="thin"><color rgb="FFBDBDBD"/></bottom>
+      <diagonal/>
+    </border>
+  </borders>
+  <cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>
+  <cellXfs count="9">
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="3" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="4" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+    <xf numFmtId="0" fontId="0" fillId="5" borderId="1" xfId="0" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>
+  </cellXfs>
+</styleSheet>"""
 }

@@ -102,25 +102,32 @@ private fun prepareCropForOcr(bmp: Bitmap, boxW: Float, boxH: Float, zoom: Float
 
 @Composable
 fun Ship32BatchOcrDialog(
-    items: List<Ship32Item>, initialIndex: Int = 0,
-    onUpdateItem: (Ship32Item) -> Unit, onPhotoModified: () -> Unit = {}, onDismiss: () -> Unit
+    items: List<Ship32Item>,
+    initialIndex: Int = 0,
+    onUpdateItem: (Ship32Item) -> Unit,
+    onAddExtraItem: ((Ship32Item) -> Unit)? = null,
+    onPhotoModified: () -> Unit = {},
+    onDismiss: () -> Unit
 ) {
-    val pendingIds = remember { items.filter { it.code.isBlank() || it.qty.isBlank() }.map { it.id } }
+    val pendingIds = remember { items.filter { !it.isDone() }.map { it.id } }
     if (pendingIds.isEmpty()) { LaunchedEffect(Unit) { onDismiss() }; return }
     val scope = rememberCoroutineScope()
     val ctx = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { AppAiMonitor.logScreen("Gui32_OCR") }
     val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-    val stepLabels = remember { listOf("1.Mã*", "2.Số lượng*", "3.Ghi chú") }
-    val fieldHints = remember { listOf("Mã hàng *", "Số lượng (pcs) *", "Ghi chú thêm") }
     var idx by remember { mutableIntStateOf(initialIndex.coerceIn(0, pendingIds.lastIndex)) }
     val cur = items.firstOrNull { it.id == pendingIds[idx.coerceIn(0, pendingIds.lastIndex)] } ?: run { LaunchedEffect(idx) { onDismiss() }; return }
     LaunchedEffect(cur.id) { AppAiObserver.onStartItem(cur.id) }
+
     val values = remember(cur.id) { mutableStateListOf(cur.code, cur.qty, cur.note) }
-    var activeStep by remember(cur.id) { mutableIntStateOf(if (cur.code.isNotBlank() && cur.qty.isBlank()) 1 else 0) }
+    var packType by remember(cur.id) { mutableStateOf(cur.packType) }
+    var boxNo by remember(cur.id) { mutableStateOf(cur.boxNo) }
+    var freeTextQty by remember(cur.id) { mutableStateOf(cur.packType.isCustomDoc) }
+    var extraAddedCount by remember(cur.id) { mutableIntStateOf(0) }
+    var activeStep by remember(cur.id) { mutableIntStateOf(if (cur.code.isNotBlank() && cur.qty.isBlank() && !cur.packType.isCustomDoc) 1 else 0) }
     var zoom by remember(cur.id) { mutableFloatStateOf(1f) }
     var pan by remember(cur.id) { mutableStateOf(Offset.Zero) }
-    var boxSize by remember { mutableStateOf(IntSize.Zero) }
+    var boxSize by remember(cur.id) { mutableStateOf(IntSize.Zero) }
     var imgVer by remember(cur.id) { mutableIntStateOf(0) }
     var manualRotated by remember(cur.id) { mutableStateOf(false) }
     var isScanning by remember(cur.id) { mutableStateOf(false) }
@@ -130,6 +137,7 @@ fun Ship32BatchOcrDialog(
     val boxCache = remember { mutableStateMapOf<String, List<OcrBox>>() }
     var ocrBoxes by remember(cur.id) { mutableStateOf(boxCache[cur.id].orEmpty()) }
     var rawBmp by remember(cur.id, imgVer) { mutableStateOf<Bitmap?>(null) }
+
     LaunchedEffect(cur.id, cur.photoPath, imgVer) {
         rawBmp = withContext(Dispatchers.IO) {
             val path = cur.photoPath
@@ -146,22 +154,101 @@ fun Ship32BatchOcrDialog(
         }
     }
     val imgBmp = remember(rawBmp) { rawBmp?.asImageBitmap() }
-    val hasCode = values[0].isNotBlank(); val hasQty = values[1].isNotBlank(); val canProceed = hasCode && hasQty
-    val doneTotal = items.count { it.code.isNotBlank() && it.qty.isNotBlank() }
+    val isCustomDoc = packType.isCustomDoc
+    val hasTitleOrCode = values[0].trim().isNotBlank()
+    val hasQty = values[1].trim().isNotBlank()
+    val canProceed = hasTitleOrCode && (isCustomDoc || hasQty || values[2].trim().isNotBlank())
+    val doneTotal = items.count { it.isDone() } + extraAddedCount
 
-    fun saveCurrent() {
-        val nc = values[0].trim(); val nq = values[1].trim(); val nn = values[2].trim()
-        if (nc != cur.code || nq != cur.qty || nn != cur.note) onUpdateItem(cur.copy(code = nc, qty = nq, note = nn)); if (nc.isNotBlank()) MasterCatalog.queueIfUnknown(ctx, nc, "Mã lạ gặp ở Gửi 32")
+    val stepLabels = remember(isCustomDoc) {
+        if (isCustomDoc) listOf("1.Tên / Mã*", "2.SL / Trống", "3.Ghi chú")
+        else listOf("1.Mã hàng*", "2.Số lượng", "3.Ghi chú")
     }
-    fun completeAndNext() {
-        val codeClean = values[0].trim()
-        val qtyClean = values[1].trim()
-        if (codeClean.isBlank() || qtyClean.isBlank()) return
+    val fieldHints = remember(isCustomDoc, packType) {
+        if (isCustomDoc) listOf(
+            when (packType) {
+                PackType.BOM_SHEET -> "Tên đơn / Tờ BOM *"
+                PackType.STATIONERY -> "Tên văn kiện / VPP *"
+                else -> "Tên hàng tạp / Mã viết tay *"
+            },
+            "Số lượng (để trống hoặc ghi chú)",
+            "Ghi chú thêm (số tờ 1..9, thùng...)"
+        ) else listOf("Mã hàng *", "Số lượng (pcs) hoặc để trống", "Ghi chú thêm")
+    }
+
+    fun selectPackType(next: PackType) {
+        packType = next
+        freeTextQty = next.isCustomDoc
         warnMsg = null
-        AppAiObserver.onFinishItem(ctx, cur.id, qtyClean)
-        saveCurrent()
+        val curTitle = values[0].trim()
+        val autoDefaults = setOf("Tờ BOM", "Văn kiện - Văn phòng phẩm", "Hàng tạp / Viết tay")
+        when (next) {
+            PackType.BOM_SHEET -> if (curTitle.isEmpty() || curTitle in autoDefaults) values[0] = "Tờ BOM"
+            PackType.STATIONERY -> if (curTitle.isEmpty() || curTitle in autoDefaults) values[0] = "Văn kiện - Văn phòng phẩm"
+            PackType.MISC_HANDWRITTEN -> if (curTitle in autoDefaults) values[0] = ""
+            else -> if (curTitle in autoDefaults) values[0] = ""
+        }
+    }
+
+    fun buildCurrentSnapshot(markCompleted: Boolean): Ship32Item {
+        val nc = values[0].trim()
+        val nq = values[1].trim()
+        val nn = values[2].trim()
+        return cur.copy(
+            code = nc,
+            packType = packType,
+            boxNo = boxNo.trim(),
+            qty = nq,
+            note = nn,
+            completed = markCompleted || cur.completed
+        )
+    }
+
+    fun saveCurrent(markCompleted: Boolean = false) {
+        val snap = buildCurrentSnapshot(markCompleted)
+        if (snap != cur) {
+            onUpdateItem(snap)
+        }
+        if (snap.code.isNotBlank() && !snap.packType.isCustomDoc) {
+            MasterCatalog.queueIfUnknown(ctx, snap.code, "Mã lạ gặp ở Gửi 32")
+        }
+    }
+
+    fun completeAndNext() {
+        if (!hasTitleOrCode) {
+            activeStep = 0
+            warnMsg = "Nhập Tên mục hoặc Mã hàng!"
+            return
+        }
+        warnMsg = null
+        AppAiObserver.onFinishItem(ctx, cur.id, values[1].trim())
+        saveCurrent(markCompleted = true)
         if (idx < pendingIds.lastIndex) idx++ else onDismiss()
     }
+
+    fun commitExtraFromSamePhoto() {
+        if (!hasTitleOrCode || onAddExtraItem == null) return
+        val extra = Ship32Item(
+            code = values[0].trim(),
+            packType = packType,
+            boxNo = boxNo.trim(),
+            qty = values[1].trim(),
+            note = values[2].trim(),
+            photoPath = cur.photoPath,
+            completed = true
+        )
+        onAddExtraItem(extra)
+        if (extra.code.isNotBlank() && !extra.packType.isCustomDoc) {
+            MasterCatalog.queueIfUnknown(ctx, extra.code, "Mã lạ gặp ở Gửi 32")
+        }
+        extraAddedCount++
+        values[0] = ""
+        values[1] = ""
+        values[2] = ""
+        activeStep = 0
+        warnMsg = null
+    }
+
     fun runOcr(targetId: String = cur.id, b: Bitmap? = rawBmp) {
         val bmp = b ?: return
         if (boxSize.width <= 0 || boxSize.height <= 0 || isScanning) return
@@ -184,6 +271,7 @@ fun Ship32BatchOcrDialog(
             }.addOnFailureListener { if (inBmp !== bmp) inBmp.recycle(); if (cur.id == targetId) isScanning = false }
         }
     }
+
     LaunchedEffect(cur.id, rawBmp, boxSize) {
         if (rawBmp != null && boxSize.width > 0 && boxSize.height > 0 && !boxCache.containsKey(cur.id) && !isScanning) {
             lastScanSignature = "1.00_0_0"
@@ -206,7 +294,7 @@ fun Ship32BatchOcrDialog(
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
                 Row(Modifier.fillMaxWidth().background(Color(0xFF1B5E20)).padding(horizontal = 8.dp, vertical = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                    Text("Chưa xong ${idx + 1}/${pendingIds.size} • Đủ: $doneTotal/${items.size}", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text("Ảnh ${idx + 1}/${pendingIds.size} • Xong: $doneTotal", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Surface(onClick = { zoom = 1f; pan = Offset.Zero }, shape = RoundedCornerShape(50), color = Color(0xFF1565C0)) {
                         Row(Modifier.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Search, null, tint = Color.White, modifier = Modifier.size(13.dp))
@@ -224,17 +312,18 @@ fun Ship32BatchOcrDialog(
                                 }
                             }
                         }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.RotateRight, "Xoay", tint = Color.White, modifier = Modifier.size(20.dp)) }
-                        IconButton(onClick = { saveCurrent(); showStamp = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Edit, "Chèn chữ", tint = Color(0xFF69F0AE), modifier = Modifier.size(19.dp)) }
+                        IconButton(onClick = { saveCurrent(false); showStamp = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Edit, "Nốt lên ảnh", tint = Color(0xFF69F0AE), modifier = Modifier.size(19.dp)) }
                     }
-                    IconButton(onClick = { saveCurrent(); onDismiss() }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
+                    IconButton(onClick = { saveCurrent(false); onDismiss() }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Close, "Đóng", tint = Color.White) }
                 }
-                Box(Modifier.fillMaxWidth().weight(if (imeOpen) 0.48f else 0.56f).background(Color.Black).clipToBounds().onSizeChanged { boxSize = it }
+
+                Box(Modifier.fillMaxWidth().weight(if (imeOpen) 0.42f else 0.50f).background(Color.Black).clipToBounds().onSizeChanged { boxSize = it }
                     .pointerInput(cur.id) {
                         detectTransformGestures { _, pc, zc, _ ->
                             val nz = (zoom * zc).coerceIn(1f, 5f); val mx = (nz - 1f) * boxSize.width * 0.6f; val my = (nz - 1f) * boxSize.height * 0.6f
                             zoom = nz; pan = if (nz <= 1f) Offset.Zero else Offset((pan.x + pc.x).coerceIn(-mx, mx), (pan.y + pc.y).coerceIn(-my, my))
                         }
-                    }.pointerInput(cur.id, ocrBoxes, rawBmp, activeStep, zoom, pan, boxSize) {
+                    }.pointerInput(cur.id, ocrBoxes, rawBmp, activeStep, zoom, pan, boxSize, isCustomDoc) {
                         detectTapGestures { tap ->
                             val b = rawBmp ?: return@detectTapGestures
                             if (ocrBoxes.isEmpty() || boxSize.width <= 0 || boxSize.height <= 0) return@detectTapGestures
@@ -248,15 +337,22 @@ fun Ship32BatchOcrDialog(
                                 .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }?.let { box ->
                                     val rawTxt = box.text.trim()
                                     if (activeStep == 0) {
-                                        values[0] = MasterCatalog.normalizeCode(rawTxt)
+                                        values[0] = if (isCustomDoc) rawTxt else MasterCatalog.normalizeCode(rawTxt)
                                         warnMsg = null
-                                        if (values[1].isNotBlank()) completeAndNext() else activeStep = 1
+                                        if (!isCustomDoc && values[1].isNotBlank()) completeAndNext() else activeStep = 1
                                     } else if (activeStep == 1) {
-                                        val digitsOnly = rawTxt.replace(",", "").replace(".", "").filter { ch -> ch.isDigit() }
-                                        values[1] = digitsOnly.ifBlank { rawTxt }
+                                        if (freeTextQty) {
+                                            values[1] = if (values[1].isBlank()) rawTxt else "${values[1].trim()} $rawTxt"
+                                        } else {
+                                            val digitsOnly = rawTxt.replace(",", "").replace(".", "").filter { ch -> ch.isDigit() }
+                                            values[1] = digitsOnly.ifBlank { rawTxt }
+                                            if (values[0].isNotBlank() && values[1].isNotBlank()) {
+                                                completeAndNext()
+                                                return@detectTapGestures
+                                            }
+                                        }
                                         warnMsg = null
-                                        if (values[0].isNotBlank() && values[1].isNotBlank()) completeAndNext()
-                                        else if (values[0].isBlank()) activeStep = 0
+                                        if (values[0].isBlank()) activeStep = 0
                                     } else {
                                         values[2] = if (values[2].isBlank()) rawTxt else "${values[2].trim()} $rawTxt"
                                         warnMsg = null
@@ -285,91 +381,242 @@ fun Ship32BatchOcrDialog(
                         }
                     }
                 }
-                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.52f else 0.44f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = if (imeOpen) 2.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(if (imeOpen) 3.dp else 7.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = { AppAiObserver.onRescan(ctx, cur.id); runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)) {
-                            if (isScanning) CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Default.DocumentScanner, null, Modifier.size(17.dp))
-                            Spacer(Modifier.width(6.dp)); Text(if (isScanning) "Đang quét..." else "Quét lại", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+
+                Column(Modifier.fillMaxWidth().weight(if (imeOpen) 0.58f else 0.50f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = if (imeOpen) 2.dp else 6.dp), verticalArrangement = Arrangement.spacedBy(if (imeOpen) 4.dp else 6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(onClick = { AppAiObserver.onRescan(ctx, cur.id); runOcr() }, enabled = !isScanning && rawBmp != null, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0), contentColor = Color.White), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)) {
+                            if (isScanning) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White) else Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp)); Text(if (isScanning) "Đang quét..." else "Quét lại", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                         }
-                        Text("Đang nhập: ${fieldHints[activeStep]}", color = Color(0xFF1565C0), fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("Liệu bù", "Tờ BOM", "Dụng cụ - VPP").forEach { tag ->
-                            AssistChip(onClick = {
-                                if (values[2].isBlank()) values[2] = tag else if (!values[2].contains(tag)) values[2] = "${values[2].trim()} • $tag"
-                                if (activeStep == 0 && values[0].isBlank()) values[0] = if (tag == "Tờ BOM") "BOM" else if (tag == "Dụng cụ - VPP") "VPP" else values[0]
-                                warnMsg = null
-                            }, label = { Text(tag, fontSize = 10.5.sp, maxLines = 1) })
+                        if (!cur.photoPath.isNullOrBlank()) {
+                            FilledTonalButton(
+                                onClick = { saveCurrent(false); showStamp = true },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, null, Modifier.size(15.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Nốt lên ảnh (1..9)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     }
+
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf(
+                            PackType.FULL_BOX to "Hàng 32",
+                            PackType.LOOSE to "Liệu lẻ",
+                            PackType.BOM_SHEET to "Tờ BOM",
+                            PackType.STATIONERY to "Văn kiện - VPP",
+                            PackType.MISC_HANDWRITTEN to "Viết tay / Tạp"
+                        ).forEach { (pt, lbl) ->
+                            FilterChip(
+                                selected = packType == pt,
+                                onClick = { selectPackType(pt) },
+                                label = { Text(lbl, fontSize = 11.sp, fontWeight = if (packType == pt) FontWeight.Bold else FontWeight.Normal) }
+                            )
+                        }
+                    }
+
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         stepLabels.forEachIndexed { sIdx, label ->
-                            FilterChip(selected = activeStep == sIdx, onClick = { activeStep = sIdx; warnMsg = null }, label = { Text(if (values[sIdx].isNotBlank()) "$label ✓" else label, fontSize = 11.5.sp, maxLines = 1) }, modifier = Modifier.weight(1f))
+                            val filled = values[sIdx].isNotBlank()
+                            FilterChip(
+                                selected = activeStep == sIdx,
+                                onClick = { activeStep = sIdx; warnMsg = null },
+                                label = { Text(if (filled) "$label ✓" else label, fontSize = 11.sp, maxLines = 1) },
+                                modifier = Modifier.weight(1f)
+                            )
                         }
                     }
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedTextField(
                             value = values[activeStep],
                             onValueChange = { values[activeStep] = it; warnMsg = null },
-                            label = { Text(fieldHints[activeStep]) },
+                            label = { Text(fieldHints[activeStep], fontSize = 12.sp) },
                             singleLine = activeStep != 2,
                             maxLines = if (activeStep == 2) 2 else 1,
                             keyboardOptions = KeyboardOptions(
-                                keyboardType = if (activeStep == 1) KeyboardType.Number else KeyboardType.Text,
-                                imeAction = if (activeStep == 1 && hasCode) ImeAction.Done else ImeAction.Next
+                                keyboardType = if (activeStep == 1 && !freeTextQty) KeyboardType.Number else KeyboardType.Text,
+                                imeAction = if (activeStep == 1 && hasTitleOrCode) ImeAction.Done else ImeAction.Next
                             ),
                             keyboardActions = KeyboardActions(
-                                onDone = { if (activeStep == 1 && hasCode && hasQty) completeAndNext() },
+                                onDone = { if (activeStep == 1 && hasTitleOrCode) completeAndNext() },
                                 onNext = { activeStep = (activeStep + 1) % 3 }
                             ),
-                            trailingIcon = { if (values[activeStep].isNotEmpty()) IconButton(onClick = { AppAiObserver.onClearField(ctx, cur.id); values[activeStep] = "" }) { Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp)) } },
+                            trailingIcon = {
+                                if (values[activeStep].isNotEmpty()) {
+                                    IconButton(onClick = { AppAiObserver.onClearField(ctx, cur.id); values[activeStep] = "" }) {
+                                        Icon(Icons.Default.Clear, "Xóa", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         )
-                        FilledTonalButton(onClick = { activeStep = (activeStep + 1) % 3; warnMsg = null }, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)) { Text("Đổi ô ›", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                        if (activeStep == 1) {
+                            OutlinedButton(
+                                onClick = { freeTextQty = !freeTextQty },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 12.dp)
+                            ) {
+                                Text(if (freeTextQty) "ABC" else "123", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = { activeStep = (activeStep + 1) % 3; warnMsg = null },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp)
+                        ) { Text("Đổi ô ›", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
                     }
+
+                    if (packType == PackType.LOOSE) {
+                        OutlinedTextField(
+                            value = boxNo,
+                            onValueChange = { boxNo = it },
+                            label = { Text("Số thùng ghi bên ngoài (tùy chọn)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
                     if (activeStep == 1) {
-                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            AssistChip(
+                                onClick = {
+                                    values[1] = ""
+                                    warnMsg = null
+                                    if (hasTitleOrCode) completeAndNext() else activeStep = 0
+                                },
+                                label = { Text("Để trống SL ›", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1565C0)) }
+                            )
                             listOf("100", "200", "250", "500", "1000", "2000", "3000", "4000", "5000", "10000").forEach { qChip ->
                                 AssistChip(
                                     onClick = {
                                         values[1] = qChip
                                         warnMsg = null
-                                        if (values[0].isNotBlank()) completeAndNext() else activeStep = 0
+                                        if (hasTitleOrCode) completeAndNext() else activeStep = 0
                                     },
                                     label = { Text(qChip, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
                                 )
                             }
                         }
                     }
-                    if (activeStep == 0 && values[0].length >= 2) {
-                        val exact = MasterCatalog.find(ctx, values[0])
-                        if (exact != null) Text(when (exact.status) { "HANG_32" -> "✓ Đúng Hàng 32" + (if (exact.group.isNotBlank()) " (${exact.group})" else ""); "DONG_AN" -> "⚠ CẢNH BÁO: Mã thuộc Kho Đồng An!"; else -> "? Mã đang chờ duyệt (AI Hỏi)" }, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = when (exact.status) { "HANG_32" -> Color(0xFF2E7D32); "DONG_AN" -> Color(0xFFC62828); else -> Color(0xFFE65100) })
-                        else { val sugs = MasterCatalog.suggest(ctx, values[0], 4); if (sugs.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) { sugs.forEach { sg -> AssistChip(onClick = { values[0] = sg.code; warnMsg = null; if (values[1].isNotBlank()) completeAndNext() else activeStep = 1 }, label = { Text("${sg.code} (${if (sg.status == "DONG_AN") "ĐA" else if (sg.status == "HANG_32") "32" else "?"})", fontSize = 10.5.sp) }) } } }
-                    }
-                    warnMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold) }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(onClick = { saveCurrent(); if (idx > 0) idx-- }, enabled = idx > 0, modifier = Modifier.weight(0.9f).height(42.dp)) { Icon(Icons.Default.ChevronLeft, null, Modifier.size(18.dp)); Text("Trước", fontSize = 12.5.sp, fontWeight = FontWeight.Bold) }
-                        Button(onClick = {
-                            when {
-                                !hasCode -> { activeStep = 0; warnMsg = "Thiếu Mã hàng!" }
-                                !hasQty -> { activeStep = 1; warnMsg = "Thiếu Số lượng!" }
-                                else -> completeAndNext()
+
+                    if (activeStep == 2) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("Tờ 1→9", "Liệu bù", "Thùng viết tay", "Hàng tạp gửi 32", "Văn kiện Đồng Nai").forEach { noteChip ->
+                                AssistChip(
+                                    onClick = {
+                                        values[2] = if (values[2].isBlank()) noteChip else "${values[2].trim()} • $noteChip"
+                                        warnMsg = null
+                                    },
+                                    label = { Text(noteChip, fontSize = 11.sp) }
+                                )
                             }
-                        }, colors = ButtonDefaults.buttonColors(containerColor = if (canProceed) Color(0xFF1565C0) else Color(0xFF616161), contentColor = Color.White), modifier = Modifier.weight(1.3f).height(42.dp)) {
-                            Text(when { !hasCode -> "Nhập Mã hàng *"; !hasQty -> "Nhập Số lượng *"; idx < pendingIds.lastIndex -> "Xong → Ảnh sau"; else -> "Lưu & Hoàn tất" }, fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    if (activeStep == 0 && !isCustomDoc && values[0].length >= 2) {
+                        val exact = MasterCatalog.find(ctx, values[0])
+                        if (exact != null) Text(
+                            when (exact.status) {
+                                "HANG_32" -> "✓ Đúng Hàng 32" + (if (exact.group.isNotBlank()) " (${exact.group})" else "")
+                                "DONG_AN" -> "⚠ CẢNH BÁO: Mã thuộc Kho Đồng An!"
+                                else -> "? Mã đang chờ duyệt (AI Hỏi)"
+                            },
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = when (exact.status) {
+                                "HANG_32" -> Color(0xFF2E7D32)
+                                "DONG_AN" -> Color(0xFFC62828)
+                                else -> Color(0xFFE65100)
+                            }
+                        ) else {
+                            val sugs = MasterCatalog.suggest(ctx, values[0], 4)
+                            if (sugs.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                sugs.forEach { sg ->
+                                    AssistChip(
+                                        onClick = { values[0] = sg.code; warnMsg = null; if (values[1].isNotBlank()) completeAndNext() else activeStep = 1 },
+                                        label = { Text("${sg.code} (${if (sg.status == "DONG_AN") "ĐA" else if (sg.status == "HANG_32") "32" else "?"})", fontSize = 10.5.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    warnMsg?.let { Text(it, fontSize = 12.sp, color = Color(0xFFD32F2F), fontWeight = FontWeight.Bold) }
+
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { saveCurrent(false); if (idx > 0) idx-- },
+                            enabled = idx > 0,
+                            contentPadding = PaddingValues(horizontal = 8.dp),
+                            modifier = Modifier.weight(0.75f).height(42.dp)
+                        ) {
+                            Icon(Icons.Default.ChevronLeft, null, Modifier.size(18.dp))
+                            Text("Trước", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (onAddExtraItem != null) {
+                            OutlinedButton(
+                                onClick = { commitExtraFromSamePhoto() },
+                                enabled = hasTitleOrCode,
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.weight(0.95f).height(42.dp)
+                            ) {
+                                Text("+ Thêm mã", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                        Button(
+                            onClick = { completeAndNext() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (canProceed) Color(0xFF1565C0) else Color(0xFF616161),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            modifier = Modifier.weight(1.25f).height(42.dp)
+                        ) {
+                            Text(
+                                when {
+                                    !hasTitleOrCode -> "Nhập Tên/Mã *"
+                                    idx < pendingIds.lastIndex -> "Xong → Ảnh sau"
+                                    else -> "Lưu & Hoàn tất"
+                                },
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }
             }
         }
     }
+
     cur.photoPath?.takeIf { showStamp && it.isNotBlank() }?.let { sp ->
-        PhotoStampPreviewDialog(path = sp, code = if (values[1].isNotBlank()) "${values[0].trim()} • SL: ${values[1].trim()}" else values[0].trim(), initialNote = "", skipLabel = "Hủy", onConfirm = { lines, xf, yf, note ->
-            showStamp = false
-            scope.launch(Dispatchers.IO) {
-                PhotoStampHelper.ensurePortrait(sp); PhotoStampHelper.stampPhoto(sp, lines, xf, yf)
-                withContext(Dispatchers.Main) { if (note.isNotBlank()) { values[2] = if (values[2].isBlank()) note.trim() else "${values[2].trim()}\n${note.trim()}"; saveCurrent() }; boxCache.remove(cur.id); ocrBoxes = emptyList(); imgVer++; onPhotoModified() }
-            }
-        }, onSkipStamp = { showStamp = false })
+        val stampHeader = buildList {
+            if (values[0].isNotBlank()) add(values[0].trim())
+            if (values[1].isNotBlank()) add("SL: ${values[1].trim()}")
+        }.joinToString(" • ").ifBlank { packType.label }
+        PhotoStampPreviewDialog(
+            path = sp,
+            code = stampHeader,
+            initialNote = values[2],
+            skipLabel = "Hủy",
+            onConfirm = { lines, xf, yf, stampedNote ->
+                showStamp = false
+                scope.launch(Dispatchers.IO) {
+                    PhotoStampHelper.ensurePortrait(sp)
+                    PhotoStampHelper.stampPhoto(sp, lines, xf, yf)
+                    withContext(Dispatchers.Main) {
+                        if (stampedNote.isNotBlank()) {
+                            values[2] = stampedNote.trim()
+                        }
+                        saveCurrent(false)
+                        boxCache.remove(cur.id)
+                        ocrBoxes = emptyList()
+                        imgVer++
+                        onPhotoModified()
+                    }
+                }
+            },
+            onSkipStamp = { showStamp = false }
+        )
     }
 }

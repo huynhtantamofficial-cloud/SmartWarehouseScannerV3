@@ -199,27 +199,30 @@ fun Ship32MainDialog(onDismiss: () -> Unit) {
         )
     }
     if (batchOcrPaths.isNotEmpty()) {
-        val activeCodes = remember(pallets, batchPalletId) {
-            val cur = batchPalletId?.let { id -> pallets.firstOrNull { it.id == id } }
-                ?: pallets.firstOrNull { it.dateKey == todayKey && it.status == PalletStatus.DRAFT }
-            cur?.items?.map { it.code.trim().uppercase() }?.filter { it.isNotEmpty() }?.toSet() ?: emptySet()
+        val targetPallet = remember(batchOcrPaths) {
+            val all = Ship32Store.loadAll(ctx)
+            val base = batchPalletId?.let { id -> all.firstOrNull { it.id == id } }
+                ?: all.firstOrNull { it.dateKey == todayKey && it.status == PalletStatus.DRAFT }
+                ?: Ship32Store.createNewPallet(ctx)
+            val newPhotoItems = batchOcrPaths.map { path -> Ship32Item(photoPath = path) }
+            val updated = base.copy(items = base.items + newPhotoItems)
+            Ship32Store.updatePallet(ctx, updated)
+            batchPalletId = updated.id
+            updated
         }
-        BatchPhotoSplitDialog(
-            photoUris = remember(batchOcrPaths) { batchOcrPaths.map { Uri.fromFile(File(it)) } },
-            activePendingCodes = activeCodes,
-            onAddItem = { code, note, uri ->
-                val savedPath = uri?.path?.takeIf { File(it).exists() }
-                val qtyMatch = Regex("(?:SL|sl|QTY|qty|PCS|pcs)[: \\s]*([0-9]+)").find(note)?.groupValues?.get(1)
-                    ?: note.trim().takeIf { it.matches(Regex("^[0-9]+$")) }
-                    ?: ""
-                val newItem = Ship32Item(code = code.trim(), qty = qtyMatch, note = note.trim(), photoPath = savedPath)
-                val all = Ship32Store.loadAll(ctx)
-                val base = batchPalletId?.let { id -> all.firstOrNull { it.id == id } }
-                    ?: all.firstOrNull { it.dateKey == todayKey && it.status == PalletStatus.DRAFT }
-                    ?: Ship32Store.createNewPallet(ctx)
-                batchPalletId = base.id
-                pallets = Ship32Store.updatePallet(ctx, base.copy(items = base.items + newItem))
+        val livePallet = pallets.firstOrNull { it.id == targetPallet.id } ?: targetPallet
+        Ship32BatchOcrDialog(
+            items = livePallet.items,
+            initialIndex = 0,
+            onUpdateItem = { upd ->
+                val latest = Ship32Store.loadAll(ctx).firstOrNull { it.id == livePallet.id } ?: livePallet
+                pallets = Ship32Store.updatePallet(ctx, latest.copy(items = latest.items.map { if (it.id == upd.id) upd else it }))
             },
+            onAddExtraItem = { extra ->
+                val latest = Ship32Store.loadAll(ctx).firstOrNull { it.id == livePallet.id } ?: livePallet
+                pallets = Ship32Store.updatePallet(ctx, latest.copy(items = latest.items + extra))
+            },
+            onPhotoModified = { pallets = Ship32Store.loadAll(ctx) },
             onDismiss = {
                 batchOcrPaths = emptyList()
                 pallets = Ship32Store.loadAll(ctx)
@@ -332,12 +335,12 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                         }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
-                            onClick = { if (pallet.items.none { it.code.isBlank() || it.qty.isBlank() }) msg = "Đã đủ Mã & SL tất cả mục!" else ocrStartIdx = 0 },
+                            onClick = { if (pallet.items.all { it.isDone() }) msg = "Đã nhập xong tất cả mục!" else ocrStartIdx = 0 },
                             enabled = pallet.items.isNotEmpty(),
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00897B), contentColor = Color.White),
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier.weight(1.3f).height(38.dp)
-                        ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(pallet.items.count { it.code.isBlank() || it.qty.isBlank() }.let { r -> if (r > 0) "OCR ($r chưa xong)" else "OCR: Xong ✓" }, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        ) { Icon(Icons.Default.DocumentScanner, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text(pallet.items.count { !it.isDone() }.let { r -> if (r > 0) "OCR ($r chưa xong)" else "OCR: Xong ✓" }, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                         OutlinedButton(
                             onClick = {
                                 val f = buildPalletXlsx()
@@ -380,7 +383,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
                                             }
                                             Column(Modifier.weight(1f).clickable { isNewManual = false; editingItem = it }, verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text("${idx + 1}. " + it.code.ifBlank { "(Chạm để ghi mã hàng)" }, fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = if (it.code.isBlank()) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurface)
-                                                val sub = buildList { add(it.packType.label); if (it.boxNo.isNotBlank()) add("Thùng: ${it.boxNo}"); if (it.qty.isNotBlank()) add("SL: ${it.qty}") }.joinToString(" • ")
+                                                val sub = buildList { add(it.packType.label); if (it.boxNo.isNotBlank()) add("Thùng: ${it.boxNo}"); if (it.qty.isNotBlank()) add("SL: ${it.qty}") else if (it.packType.isCustomDoc) add("Không cần SL") }.joinToString(" • ")
                                                 Text(sub, fontSize = 11.5.sp, color = Color(0xFF1B5E20), fontWeight = FontWeight.Medium)
                                                 if (it.note.isNotBlank()) Text(it.note, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                             }
@@ -478,6 +481,7 @@ private fun PalletDetailDialog(pallet: Ship32Pallet, onUpdate: (Ship32Pallet) ->
             items = pallet.items,
             initialIndex = start,
             onUpdateItem = { upd -> onUpdate(pallet.copy(items = pallet.items.map { if (it.id == upd.id) upd else it })) },
+            onAddExtraItem = { extra -> onUpdate(pallet.copy(items = pallet.items + extra)) },
             onPhotoModified = { photoVer++ },
             onDismiss = { ocrStartIdx = null }
         )
@@ -591,18 +595,18 @@ private fun EditShip32ItemDialog(item: Ship32Item, onSave: (Ship32Item) -> Unit,
         title = { Text("Thông tin tem / liệu", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PackType.entries.forEach { t -> FilterChip(selected = packType == t, onClick = { packType = t }, label = { Text(t.label, fontSize = 12.sp) }) }
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PackType.entries.forEach { t -> FilterChip(selected = packType == t, onClick = { packType = t }, label = { Text(t.label, fontSize = 11.5.sp) }) }
                 }
-                OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã hàng") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = code, onValueChange = { code = it }, label = { Text("Mã hàng / Tên đơn (Tờ BOM, VPP...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 if (packType == PackType.LOOSE) {
                     OutlinedTextField(value = boxNo, onValueChange = { boxNo = it }, label = { Text("Số thùng ghi bên ngoài") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
-                OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = qty, onValueChange = { qty = it }, label = { Text("Số lượng (có thể để trống)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Ghi chú") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             }
         },
-        confirmButton = { Button(onClick = { onSave(item.copy(code = code.trim(), packType = packType, boxNo = boxNo.trim(), qty = qty.trim(), note = note.trim())) }) { Text("Lưu") } },
+        confirmButton = { Button(onClick = { onSave(item.copy(code = code.trim(), packType = packType, boxNo = boxNo.trim(), qty = qty.trim(), note = note.trim(), completed = code.trim().isNotEmpty() || note.trim().isNotEmpty())) }) { Text("Lưu") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
     )
 }

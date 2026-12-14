@@ -550,15 +550,32 @@ fun PhotoStampPreviewDialog(
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().background(Color(0xFF1E1E1E)).padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = note, onValueChange = { note = it },
-                        placeholder = { Text("Nhãn ảnh / ghi chú (VD: Thùng ngoài, Tem cuộn)...", fontSize = 12.sp, color = Color.LightGray) },
-                        colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
-                        maxLines = 2, modifier = Modifier.weight(1f)
-                    )
-                    Button(onClick = { onConfirm(lines, xFrac, yFrac, note) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black)) {
-                        Text("Lưu", fontWeight = FontWeight.Bold)
+                Column(Modifier.fillMaxWidth().background(Color(0xFF1E1E1E)).padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        listOf("Tờ BOM", "Văn kiện - VPP", "Hàng tạp 32").forEach { tag ->
+                            AssistChip(
+                                onClick = { note = if (note.isBlank()) tag else if (!note.contains(tag)) "${note.trim()} • $tag" else note },
+                                label = { Text(tag, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                        (1..9).forEach { num ->
+                            val token = "#$num"
+                            AssistChip(
+                                onClick = { note = if (note.isBlank()) "Tờ $token" else "${note.trim()} $token" },
+                                label = { Text(token, color = Color(0xFF69F0AE), fontSize = 11.5.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = note, onValueChange = { note = it },
+                            placeholder = { Text("Nốt trực tiếp lên ảnh (số 1..9, tờ BOM, VPP)...", fontSize = 12.sp, color = Color.LightGray) },
+                            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = Color.White, unfocusedTextColor = Color.White),
+                            maxLines = 2, modifier = Modifier.weight(1f)
+                        )
+                        Button(onClick = { onConfirm(lines, xFrac, yFrac, note) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black)) {
+                            Text("Lưu", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }

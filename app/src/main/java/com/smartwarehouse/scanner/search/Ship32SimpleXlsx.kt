@@ -24,29 +24,31 @@ object Ship32SimpleXlsx {
         val safeName = if (fileName.endsWith(".xlsx", true)) fileName else "$fileName.xlsx"
         val outFile = File(dir, safeName)
         val maxRow = rows.size + 1
-        val colAW = (rows.maxOfOrNull { it.first.length } ?: 10).coerceIn(14, 42) + 4
-        val colBW = (rows.maxOfOrNull { it.second.length } ?: 8).coerceIn(12, 28) + 4
+        val colAW = (rows.maxOfOrNull { it.first.length } ?: 12).coerceIn(18, 44) + 4
+        val colBW = (rows.maxOfOrNull { it.second.length } ?: 10).coerceIn(14, 30) + 4
 
         val sheetXml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>""")
             append("""<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">""")
             append("""<dimension ref="A1:B$maxRow"/>""")
             append("""<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>""")
-            append("""<sheetFormatPr defaultRowHeight="20"/>""")
+            append("""<sheetFormatPr defaultRowHeight="21"/>""")
             append("""<cols><col min="1" max="1" width="$colAW" customWidth="1"/><col min="2" max="2" width="$colBW" customWidth="1"/></cols>""")
             append("""<sheetData>""")
             append("""<row r="1" ht="24" customHeight="1">""")
-            append("""<c r="A1" t="inlineStr" s="1"><is><t>Mã hàng</t></is></c>""")
-            append("""<c r="B1" t="inlineStr" s="1"><is><t>Số lượng</t></is></c>""")
+            append("""<c r="A1" t="inlineStr" s="1"><is><t>Mã hàng / Nội dung</t></is></c>""")
+            append("""<c r="B1" t="inlineStr" s="1"><is><t>Số lượng / Ghi chú</t></is></c>""")
             append("""</row>""")
             rows.forEachIndexed { idx, (rawCode, rawQty) ->
                 val r = idx + 2
                 val code = rawCode.trim()
                 val qty = rawQty.trim()
-                append("""<row r="$r">""")
+                append("""<row r="$r" ht="21" customHeight="1">""")
                 append("""<c r="A$r" t="inlineStr" s="3"><is><t>${esc(code)}</t></is></c>""")
                 val num = qty.replace(",", "").toDoubleOrNull()
-                if (num != null && qty.matches(Regex("^\\d+([.,]\\d+)?$"))) {
+                if (qty.isEmpty()) {
+                    append("""<c r="B$r" t="inlineStr" s="2"><is><t></t></is></c>""")
+                } else if (num != null && qty.matches(Regex("^\\d+([.,]\\d+)?$"))) {
                     append("""<c r="B$r" s="2"><v>${qty.replace(",", ".")}</v></c>""")
                 } else {
                     append("""<c r="B$r" t="inlineStr" s="2"><is><t>${esc(qty)}</t></is></c>""")
