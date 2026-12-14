@@ -140,7 +140,7 @@ object ExcelTableImageExporter {
 
             p.color = if (it.found) green else red
             val dt = if (it.found && it.foundAtMs > 0L) " • ${tf.format(Date(it.foundAtMs))}" else ""
-            c.drawText(fit(if (it.found) "OK$dt" else "Chưa thấy", p, 300f), cols[3] + 10f, y0 + 35f, p)
+            c.drawText(fit(if (it.found) "OK$dt" else "", p, 300f), cols[3] + 10f, y0 + 35f, p)
 
             p.color = if (it.found) Color.parseColor("#333333") else red
             p.typeface = Typeface.DEFAULT
