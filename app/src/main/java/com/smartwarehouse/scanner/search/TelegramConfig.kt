@@ -54,7 +54,7 @@ object TelegramConfig {
     }
 
     fun isWatermarkEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_WATERMARK, true)
-    fun setWatermarkEnabled(ctx, v: Boolean) { prefs(ctx).edit().putBoolean(KEY_WATERMARK, v).apply() }
+    fun setWatermarkEnabled(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean(KEY_WATERMARK, v).apply() }
 
     fun isAskNoteAfterCapture(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ASK_NOTE, true)
     fun setAskNoteAfterCapture(ctx: Context, v: Boolean) { prefs(ctx).edit().putBoolean(KEY_ASK_NOTE, v).apply() }
