@@ -40,7 +40,7 @@ private fun estimateAppBackupBytes(ctx: Context): Long {
     return listOf("files", "shared_prefs", "databases").sumOf { dir ->
         val root = File(dataDir, dir)
         if (!root.exists()) 0L else root.walkTopDown()
-            .filter { it.isFile && !(dir == "files" && it.name.startsWith("SmartWarehouse_FULL_") && it.name.endsWith(".zip")) }
+            .filter { it.isFile && !(dir == "files" && ((it.name.startsWith("SmartWarehouse_FULL_") && it.name.endsWith(".zip")) || it.parentFile?.name == "offline_movies")) }
             .sumOf { it.length() }
     }
 }

@@ -21,8 +21,9 @@ object FullAppBackup {
         if (!root.exists()) return
         root.walkTopDown().forEach { f ->
             if (!f.isFile) return@forEach
-            if (folderName == "files" && f.name.startsWith(PREFIX) && f.name.endsWith(".zip")) return@forEach
+if (folderName == "files" && f.name.startsWith(PREFIX) && f.name.endsWith(".zip")) return@forEach
             val rel = f.relativeTo(root).path.replace('\\', '/')
+            if (folderName == "files" && (rel == "offline_movies" || rel.startsWith("offline_movies/"))) return@forEach
             zos.putNextEntry(ZipEntry("$folderName/$rel"))
             FileInputStream(f).use { it.copyTo(zos) }
             zos.closeEntry()
