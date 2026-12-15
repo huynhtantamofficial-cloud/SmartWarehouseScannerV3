@@ -647,6 +647,24 @@ object OfflineMovieStore {
         throw lastErr ?: IllegalStateException("Lỗi tải đoạn video")
     }
 
+    /**
+     * Nhiều web phim (như animevietsub) chèn header ảnh giả (PNG/JPG/GIF) vào đầu mỗi đoạn .ts
+     * để đánh lừa trình tải. Hàm này tự tìm byte đồng bộ MPEG-TS (0x47 lặp mỗi 188 byte) và cắt bỏ phần rác đầu.
+     */
+    private fun stripFakeImageHeaderFromTs(data: ByteArray): ByteArray {
+        val len = data.size
+        if (len < 377) return data
+        // Nếu đã bắt đầu chuẩn bằng gói MPEG-TS (0x47 ... 0x47) thì giữ nguyên
+        if (data[0] == 0x47.toByte() && data[188] == 0x47.toByte()) return data
+        val searchLimit = minOf(len - 377, 4096)
+        for (i in 1..searchLimit) {
+            if (data[i] == 0x47.toByte() && data[i + 188] == 0x47.toByte() && data[i + 376] == 0x47.toByte()) {
+                return data.copyOfRange(i, len)
+            }
+        }
+        return data
+    }
+
     private suspend fun downloadHlsToStream(
         basePlaylistUrl: String,
         rawPlaylist: String,
@@ -695,7 +713,12 @@ object OfflineMovieStore {
         for (rawLine in text.lines()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
-            if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val mapUri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1).orEmpty()
+                if (mapUri.isNotEmpty()) {
+                    segments.add(0, URL(baseObj, mapUri).toString())
+                }
+            } else if (line.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
                 mediaSeq = line.substringAfter(':').trim().toLongOrNull() ?: 0L
             } else if (line.startsWith("#EXT-X-KEY:")) {
                 val method = Regex("METHOD=([^,]+)").find(line)?.groupValues?.get(1)?.trim().orEmpty()
@@ -746,7 +769,7 @@ object OfflineMovieStore {
                                 cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
                                 segBytes = cipher.doFinal(segBytes)
                             }
-                            segBytes
+                            stripFakeImageHeaderFromTs(segBytes)
                         }
                     }.awaitAll()
                 }
