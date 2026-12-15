@@ -67,6 +67,7 @@ private fun loadMovieThumb(path: String?): ImageBitmap? {
 fun OfflineMovieDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val storeVer by OfflineMovieStore.version.collectAsState()
+    val dlState by MovieDownloadManager.state.collectAsState()
 
     var query by remember { mutableStateOf("") }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -137,6 +138,50 @@ fun OfflineMovieDialog(onDismiss: () -> Unit) {
                     }
 
                     Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (dlState.isDownloading) {
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+                                border = BorderStroke(1.dp, Color(0xFF1976D2)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text(
+                                            "⬇ Đang tải nền: ${dlState.title}",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF0D47A1),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { MovieDownloadManager.cancelDownload(ctx) },
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(26.dp)
+                                        ) {
+                                            Text("Hủy", color = Color(0xFFC62828), fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                    if (dlState.percent > 0) {
+                                        LinearProgressIndicator(progress = { dlState.percent / 100f }, modifier = Modifier.fillMaxWidth())
+                                    } else {
+                                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                    }
+                                    Text(
+                                        "${dlState.detail} • Có thể thoát app, máy vẫn tự tải nền",
+                                        fontSize = 11.sp,
+                                        color = Color(0xFF1565C0)
+                                    )
+                                }
+                            }
+                        } else if (!dlState.error.isNullOrBlank()) {
+                            Text("⚠ ${dlState.error}", color = Color(0xFFC62828), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        } else if (!dlState.completedTitle.isNullOrBlank()) {
+                            Text("✓ Đã tải xong: ${dlState.completedTitle}", color = Color(0xFF2E7D32), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+
                         notice?.let {
                             Text(it, color = Color(0xFF1565C0), fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -413,60 +458,53 @@ private fun AddOfflineMovieDialog(
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val dlState by MovieDownloadManager.state.collectAsState()
     var tab by remember { mutableIntStateOf(0) } // 0 = Tải từ link / bắt link web, 1 = Chọn từ máy
     var urlText by remember { mutableStateOf("") }
     var refererText by remember { mutableStateOf("") }
     var titleText by remember { mutableStateOf("") }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
-    var progress by remember { mutableStateOf<MovieDownloadProgress?>(null) }
+    var linkingLocal by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var showWebSniffer by remember { mutableStateOf(false) }
 
-    val isBusy = downloadJob != null
+    val isBusy = linkingLocal || dlState.isDownloading
 
     val pickVideoFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             errorMsg = null
-            downloadJob = scope.launch {
+            linkingLocal = true
+            scope.launch {
                 val res = OfflineMovieStore.linkFromDeviceUri(ctx, uri, titleText)
-                downloadJob = null
+                linkingLocal = false
                 res.onSuccess { onAdded(it) }
                     .onFailure { e -> errorMsg = e.message ?: "Lỗi mở video" }
             }
         }
     }
 
-    fun startDownload(targetUrl: String, refUrl: String = refererText) {
-        if (targetUrl.isBlank() || isBusy) return
+    fun startBackgroundDownload(targetUrl: String, refUrl: String = refererText) {
+        val clean = targetUrl.trim()
+        if (clean.isEmpty()) return
         errorMsg = null
-        downloadJob = scope.launch {
-            val res = OfflineMovieStore.downloadFromUrl(ctx, targetUrl, titleText, refUrl) { p ->
-                progress = p
-            }
-            downloadJob = null
-            res.onSuccess { onAdded(it) }
-                .onFailure { e ->
-                    if (e is CancellationException) errorMsg = "Đã hủy tải."
-                    else errorMsg = e.message ?: "Lỗi tải video"
-                }
-        }
+        MovieDownloadManager.startDownload(ctx, clean, titleText, refUrl)
+        onDismiss()
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isBusy) onDismiss() },
+        onDismissRequest = { if (!linkingLocal) onDismiss() },
         title = { Text("Tải phim / Thêm video", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
                         selected = tab == 0,
-                        onClick = { if (!isBusy) tab = 0 },
+                        onClick = { if (!linkingLocal) tab = 0 },
                         label = { Text("Tải về Download", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = tab == 1,
-                        onClick = { if (!isBusy) tab = 1 },
+                        onClick = { if (!linkingLocal) tab = 1 },
                         label = { Text("Chọn sẵn trên máy", fontSize = 11.5.sp, fontWeight = FontWeight.Bold) },
                         modifier = Modifier.weight(1f)
                     )
@@ -475,7 +513,7 @@ private fun AddOfflineMovieDialog(
                 OutlinedTextField(
                     value = titleText,
                     onValueChange = { titleText = it },
-                    enabled = !isBusy,
+                    enabled = !linkingLocal,
                     label = { Text("Tên phim (tùy chọn)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -483,7 +521,7 @@ private fun AddOfflineMovieDialog(
 
                 if (tab == 0) {
                     Text(
-                        "File tải về được lưu thẳng vào thư mục Download/${OfflineMovieStore.PUBLIC_SUBFOLDER} ngoài bộ nhớ máy (không làm nặng app).",
+                        "Tự động nhớ trang web cũ như Chrome, lọc sạch quảng cáo và tải chạy nền vào Download/${OfflineMovieStore.PUBLIC_SUBFOLDER}.",
                         fontSize = 11.5.sp,
                         color = Color(0xFF1B5E20),
                         fontWeight = FontWeight.Medium
@@ -492,13 +530,13 @@ private fun AddOfflineMovieDialog(
                         OutlinedTextField(
                             value = urlText,
                             onValueChange = { urlText = it },
-                            enabled = !isBusy,
-                            label = { Text("Link trang web hoặc link .mp4 / .m3u8") },
+                            enabled = !linkingLocal,
+                            label = { Text("Link trang web hoặc .mp4 / .m3u8") },
                             singleLine = true,
                             modifier = Modifier.weight(1f)
                         )
                         FilledTonalButton(
-                            enabled = !isBusy,
+                            enabled = !linkingLocal,
                             onClick = {
                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                 val clip = cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim().orEmpty()
@@ -509,7 +547,7 @@ private fun AddOfflineMovieDialog(
                     }
 
                     OutlinedButton(
-                        enabled = !isBusy,
+                        enabled = !linkingLocal,
                         onClick = { showWebSniffer = true },
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF1B5E20)),
                         border = BorderStroke(1.dp, Color(0xFF2E7D32)),
@@ -517,18 +555,23 @@ private fun AddOfflineMovieDialog(
                     ) {
                         Icon(Icons.Default.TravelExplore, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Mở web tự bắt link phim", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                        val hasSaved = remember { MovieDownloadManager.getLastBrowserUrl(ctx).isNotEmpty() }
+                        Text(
+                            if (urlText.isBlank() && hasSaved) "Mở lại trang web đang xem" else "Mở web tự bắt link phim",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
 
                     Button(
                         enabled = !isBusy && urlText.trim().isNotEmpty(),
-                        onClick = { startDownload(urlText) },
+                        onClick = { startBackgroundDownload(urlText) },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(Icons.Default.Download, null, Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Tải vào Download/${OfflineMovieStore.PUBLIC_SUBFOLDER}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("Tải nền vào Download/${OfflineMovieStore.PUBLIC_SUBFOLDER}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
                 } else {
                     Text(
@@ -537,7 +580,7 @@ private fun AddOfflineMovieDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Button(
-                        enabled = !isBusy,
+                        enabled = !linkingLocal,
                         onClick = { pickVideoFile.launch(arrayOf("video/*")) },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1A237E)),
                         modifier = Modifier.fillMaxWidth()
@@ -548,14 +591,8 @@ private fun AddOfflineMovieDialog(
                     }
                 }
 
-                progress?.let { p ->
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8EAF6)), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            if (p.percent > 0) LinearProgressIndicator(progress = { p.percent / 100f }, modifier = Modifier.fillMaxWidth())
-                            else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            Text(p.detail, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF1A237E))
-                        }
-                    }
+                if (linkingLocal) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
 
                 errorMsg?.let {
@@ -563,23 +600,20 @@ private fun AddOfflineMovieDialog(
                 }
             }
         },
-        confirmButton = {
-            if (isBusy) {
-                TextButton(onClick = { downloadJob?.cancel(); downloadJob = null }) {
-                    Text("Hủy tải", color = Color(0xFFC62828), fontWeight = FontWeight.Bold)
-                }
-            }
-        },
+        confirmButton = {},
         dismissButton = {
-            if (!isBusy) {
+            if (!linkingLocal) {
                 TextButton(onClick = onDismiss) { Text("Đóng") }
             }
         }
     )
 
     if (showWebSniffer) {
+        val startUrl = urlText.trim().ifBlank {
+            MovieDownloadManager.getLastBrowserUrl(ctx).ifBlank { "https://www.google.com" }
+        }
         WebVideoSnifferDialog(
-            initialUrl = urlText.trim().ifBlank { "https://www.google.com" },
+            initialUrl = startUrl,
             onCapturedStream = { streamUrl, pageUrl, pageTitle ->
                 showWebSniffer = false
                 urlText = streamUrl
@@ -587,11 +621,65 @@ private fun AddOfflineMovieDialog(
                 if (titleText.isBlank() && pageTitle.isNotBlank()) {
                     titleText = pageTitle.take(60)
                 }
-                startDownload(streamUrl, pageUrl)
+                startBackgroundDownload(streamUrl, pageUrl)
             },
             onDismiss = { showWebSniffer = false }
         )
     }
+}
+
+private data class SniffedVideoStream(
+    val url: String,
+    val score: Int,
+    val tag: String,
+    val detectedAtMs: Long = System.currentTimeMillis()
+)
+
+private fun scoreMovieStreamCandidate(rawUrl: String): SniffedVideoStream? {
+    val u = rawUrl.trim()
+    if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return null
+    val low = u.lowercase()
+    val pathOnly = low.substringBefore('?').substringBefore('#')
+
+    // Loại bỏ triệt để banner quảng cáo, logo, ảnh động webm/gif, icon, tracking
+    val blockedKeywords = listOf(
+        "/images/", "/image/", "/img/", "/banner", "/logo", "/ads/", "/ad/", "/adv/",
+        "jackpot", "casino", "bet", "uk88", "bom88", "fb88", "kubet", "go88", "sunwin",
+        "hitclub", "b52", "789club", "tx88", "shbet", "jun88", "hi88", "f8bet", "new88",
+        "doubleclick", "googlesyndication", "googleadservices", "popads", "exoclick",
+        "/games/", "featured-aliases", "/promo", "/thumb", "/preview", "/avatar", "/icon",
+        "analytics", "tracker", "pixel"
+    )
+    if (blockedKeywords.any { low.contains(it) }) return null
+
+    // Bỏ qua các mảnh phân đoạn và webm banner
+    if (pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s") || pathOnly.endsWith(".vtt") ||
+        pathOnly.endsWith(".jpg") || pathOnly.endsWith(".png") || pathOnly.endsWith(".webp") ||
+        pathOnly.endsWith(".gif") || pathOnly.endsWith(".webm")
+    ) return null
+
+    val isM3u8 = pathOnly.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("/m3u8")
+    val isMp4 = pathOnly.endsWith(".mp4") || low.contains(".mp4?")
+    val isMkv = pathOnly.endsWith(".mkv") || low.contains(".mkv?")
+    if (!isM3u8 && !isMp4 && !isMkv) return null
+
+    var score = when {
+        isM3u8 -> 100
+        isMp4 -> 80
+        else -> 70
+    }
+    if (isM3u8 && (low.contains("master") || low.contains("playlist") || low.contains("index"))) {
+        score += 20
+    }
+    if (low.contains("1080") || low.contains("720") || low.contains("hd")) {
+        score += 10
+    }
+    val tag = when {
+        isM3u8 -> "HLS (M3U8)"
+        isMp4 -> "MP4"
+        else -> "MKV"
+    }
+    return SniffedVideoStream(url = u, score = score, tag = tag)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -601,19 +689,19 @@ private fun WebVideoSnifferDialog(
     onCapturedStream: (streamUrl: String, pageUrl: String, pageTitle: String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val ctx = LocalContext.current
     var address by remember { mutableStateOf(initialUrl) }
     var currentPageUrl by remember { mutableStateOf(initialUrl) }
     var currentPageTitle by remember { mutableStateOf("") }
-    val detectedUrls = remember { mutableStateListOf<String>() }
+    var bestStream by remember { mutableStateOf<SniffedVideoStream?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
     fun recordCandidate(raw: String) {
-        val u = raw.trim()
-        if (!u.startsWith("http")) return
-        val low = u.lowercase()
-        val isVideo = low.contains(".m3u8") || low.contains(".mp4") || low.contains(".mkv") || low.contains(".webm")
-        if (isVideo && !low.contains(".ts") && !low.contains(".m4s") && u !in detectedUrls) {
-            detectedUrls.add(0, u)
+        val cand = scoreMovieStreamCandidate(raw) ?: return
+        val cur = bestStream
+        // Luôn ưu tiên link phim có điểm cao hơn (M3U8 master > M3U8 > MP4) hoặc luồng mới nhất cùng mức điểm khi chuyển tập
+        if (cur == null || cand.score >= cur.score) {
+            bestStream = cand
         }
     }
 
@@ -642,6 +730,8 @@ private fun WebVideoSnifferDialog(
                     )
                     IconButton(onClick = {
                         val target = if (address.startsWith("http")) address else "https://$address"
+                        bestStream = null
+                        MovieDownloadManager.saveLastBrowserUrl(ctx, target)
                         webViewRef?.loadUrl(target)
                     }, modifier = Modifier.size(34.dp)) {
                         Icon(Icons.Default.ArrowForward, "Đi", tint = Color(0xFF69F0AE))
@@ -651,10 +741,11 @@ private fun WebVideoSnifferDialog(
                     }
                 }
 
-                if (detectedUrls.isEmpty()) {
+                val captured = bestStream
+                if (captured == null) {
                     Surface(color = Color(0xFFFFF8E1), modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            "Hướng dẫn: Mở trang phim và nhấn nút Play phát video — app sẽ tự động bắt link tải ở ngay đây.",
+                            "Mở tập phim rồi bấm nút Play — app tự lọc bỏ quảng cáo và chỉ hiện đúng 1 nút tải phim chính.",
                             fontSize = 11.5.sp,
                             color = Color(0xFFE65100),
                             fontWeight = FontWeight.SemiBold,
@@ -663,20 +754,36 @@ private fun WebVideoSnifferDialog(
                     }
                 } else {
                     Surface(color = Color(0xFFE8F5E9), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("✓ Đã bắt được ${detectedUrls.size} luồng video:", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20))
-                            detectedUrls.take(3).forEach { stream ->
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(stream, fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    Button(
-                                        onClick = { onCapturedStream(stream, currentPageUrl, currentPageTitle) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Text("Tải về", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF2E7D32), modifier = Modifier.size(20.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "✓ Đã bắt đúng phim (${captured.tag})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF1B5E20)
+                                )
+                                Text(
+                                    currentPageTitle.ifBlank { captured.url },
+                                    fontSize = 11.sp,
+                                    color = Color(0xFF2E7D32),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Button(
+                                onClick = { onCapturedStream(captured.url, currentPageUrl, currentPageTitle) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(Icons.Default.Download, null, Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Tải nền", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -688,18 +795,44 @@ private fun WebVideoSnifferDialog(
                         WebView(context).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            CookieManager.getInstance().setAcceptCookie(true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                             webChromeClient = object : WebChromeClient() {
                                 override fun onReceivedTitle(view: WebView?, title: String?) {
                                     if (!title.isNullOrBlank()) currentPageTitle = title
                                 }
                             }
                             webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    if (!url.isNullOrBlank()) {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                                    if (!url.isNullOrBlank() && url.startsWith("http")) {
+                                        if (url != currentPageUrl) {
+                                            bestStream = null
+                                        }
                                         address = url
                                         currentPageUrl = url
+                                        MovieDownloadManager.saveLastBrowserUrl(context, url)
+                                    }
+                                }
+
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    if (!url.isNullOrBlank() && url.startsWith("http")) {
+                                        address = url
+                                        currentPageUrl = url
+                                        MovieDownloadManager.saveLastBrowserUrl(context, url)
+                                    }
+                                }
+
+                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                                    if (!url.isNullOrBlank() && url.startsWith("http")) {
+                                        if (url != currentPageUrl) {
+                                            bestStream = null
+                                        }
+                                        address = url
+                                        currentPageUrl = url
+                                        MovieDownloadManager.saveLastBrowserUrl(context, url)
                                     }
                                 }
 
