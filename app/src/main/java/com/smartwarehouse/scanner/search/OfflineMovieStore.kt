@@ -16,6 +16,10 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -431,17 +435,36 @@ object OfflineMovieStore {
         }
     }
 
-    private fun openStreamConn(urlStr: String, referer: String): HttpURLConnection {
+    private fun deriveOrigin(urlStr: String): String = runCatching {
+        val u = URL(urlStr)
+        val portPart = if (u.port > 0 && u.port != u.defaultPort) ":${u.port}" else ""
+        "${u.protocol}://${u.host}$portPart"
+    }.getOrDefault("")
+
+    private fun openStreamConn(
+        urlStr: String,
+        referer: String = "",
+        cookie: String = "",
+        origin: String = "",
+        userAgent: String = ""
+    ): HttpURLConnection {
         var currentUrl = urlStr
         var redirects = 0
+        val effectiveUa = userAgent.ifBlank {
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+        }
+        val effectiveOrigin = origin.ifBlank { if (referer.isNotBlank()) deriveOrigin(referer) else "" }
         while (redirects < 6) {
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
                 connectTimeout = 20000
                 readTimeout = 35000
-                setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36")
+                setRequestProperty("User-Agent", effectiveUa)
                 setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Language", "vi-VN,vi;q=0.9,en-US;q=0.8")
                 if (referer.isNotBlank()) setRequestProperty("Referer", referer)
+                if (effectiveOrigin.isNotBlank()) setRequestProperty("Origin", effectiveOrigin)
+                if (cookie.isNotBlank()) setRequestProperty("Cookie", cookie)
             }
             val code = conn.responseCode
             if (code in 301..308) {
@@ -462,6 +485,9 @@ object OfflineMovieStore {
         rawUrl: String,
         customTitle: String = "",
         referer: String = "",
+        cookie: String = "",
+        origin: String = "",
+        userAgent: String = "",
         onProgress: (MovieDownloadProgress) -> Unit
     ): Result<OfflineMovieItem> = withContext(Dispatchers.IO) {
         runCatching {
@@ -477,11 +503,11 @@ object OfflineMovieStore {
             }
 
             onProgress(MovieDownloadProgress(0, 0L, "Đang kết nối máy chủ video..."))
-            val conn = openStreamConn(cleanUrl, referer)
+            val conn = openStreamConn(cleanUrl, referer, cookie, origin, userAgent)
             val code = conn.responseCode
             if (code !in 200..299) {
                 conn.disconnect()
-                error("Máy chủ từ chối tải (HTTP $code). Hãy mở trang web bằng nút bên dưới rồi bấm Play.")
+                error("Máy chủ từ chối tải (HTTP $code). Hãy mở trang web rồi bấm Play để lấy phiên tải mới.")
             }
             val contentType = conn.contentType.orEmpty().lowercase()
             val finalUrl = conn.url.toString()
@@ -505,7 +531,16 @@ object OfflineMovieStore {
                 conn.disconnect()
                 target = openPublicDownloadTarget(ctx, "${title}_$stamp.ts", "video/mp2t")
                 try {
-                    finalBytes = downloadHlsToStream(finalUrl, playlistText, referer, target.outputStream, onProgress)
+                    finalBytes = downloadHlsToStream(
+                        basePlaylistUrl = finalUrl,
+                        rawPlaylist = playlistText,
+                        referer = referer,
+                        cookie = cookie,
+                        origin = origin,
+                        userAgent = userAgent,
+                        rawOutStream = target.outputStream,
+                        onProgress = onProgress
+                    )
                     target.markComplete()
                 } catch (e: Throwable) {
                     target.cleanupOnFail()
@@ -581,10 +616,44 @@ object OfflineMovieStore {
         }
     }
 
+    private suspend fun fetchBytesWithRetry(
+        urlStr: String,
+        referer: String,
+        cookie: String,
+        origin: String,
+        userAgent: String,
+        maxRetries: Int = 2
+    ): ByteArray {
+        var lastErr: Throwable? = null
+        for (attempt in 0..maxRetries) {
+            coroutineContext.ensureActive()
+            try {
+                val sConn = openStreamConn(urlStr, referer, cookie, origin, userAgent)
+                val code = sConn.responseCode
+                if (code !in 200..299) {
+                    sConn.disconnect()
+                    error("HTTP $code")
+                }
+                val bytes = sConn.inputStream.use { it.readBytes() }
+                sConn.disconnect()
+                if (bytes.isNotEmpty()) return bytes
+                error("Đoạn rỗng")
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                lastErr = e
+                if (attempt < maxRetries) delay(350L * (attempt + 1))
+            }
+        }
+        throw lastErr ?: IllegalStateException("Lỗi tải đoạn video")
+    }
+
     private suspend fun downloadHlsToStream(
         basePlaylistUrl: String,
         rawPlaylist: String,
         referer: String,
+        cookie: String,
+        origin: String,
+        userAgent: String,
         rawOutStream: OutputStream,
         onProgress: (MovieDownloadProgress) -> Unit
     ): Long {
@@ -608,7 +677,7 @@ object OfflineMovieStore {
             }
             require(bestUri.isNotEmpty()) { "Không tìm thấy luồng phát trong danh sách m3u8" }
             currentUrl = URL(URL(currentUrl), bestUri).toString()
-            val subConn = openStreamConn(currentUrl, referer)
+            val subConn = openStreamConn(currentUrl, referer, cookie, origin, userAgent)
             if (subConn.responseCode !in 200..299) {
                 subConn.disconnect()
                 error("Lỗi mở luồng chất lượng cao (HTTP ${subConn.responseCode})")
@@ -631,13 +700,13 @@ object OfflineMovieStore {
             } else if (line.startsWith("#EXT-X-KEY:")) {
                 val method = Regex("METHOD=([^,]+)").find(line)?.groupValues?.get(1)?.trim().orEmpty()
                 if (method.equals("SAMPLE-AES", true) || method.contains("DRM", true)) {
-                    error("Video này có khóa bản quyền DRM, không thể tải offline.")
+                    error("Video này có khóa bản quyền DRM cấp phần cứng, không thể tải offline.")
                 }
                 if (method.equals("AES-128", true)) {
                     val keyUri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.get(1).orEmpty()
                     if (keyUri.isNotEmpty()) {
                         val fullKeyUrl = URL(baseObj, keyUri).toString()
-                        val kConn = openStreamConn(fullKeyUrl, referer)
+                        val kConn = openStreamConn(fullKeyUrl, referer, cookie, origin, userAgent)
                         if (kConn.responseCode in 200..299) {
                             aesKeyBytes = kConn.inputStream.use { it.readBytes() }
                         }
@@ -655,36 +724,43 @@ object OfflineMovieStore {
 
         require(segments.isNotEmpty()) { "Không tìm thấy phân đoạn video nào trong link m3u8" }
         var downloadedBytes = 0L
-        BufferedOutputStream(rawOutStream, 65536).use { out ->
-            segments.forEachIndexed { idx, segUrl ->
+        val totalSegs = segments.size
+        val batchSize = 6 // Tải song song 6 luồng cùng lúc để vượt kịp link tự hủy theo thời gian
+
+        BufferedOutputStream(rawOutStream, 131072).use { out ->
+            var startIdx = 0
+            while (startIdx < totalSegs) {
                 coroutineContext.ensureActive()
-                val sConn = openStreamConn(segUrl, referer)
-                if (sConn.responseCode !in 200..299) {
-                    sConn.disconnect()
-                    error("Lỗi tải đoạn ${idx + 1}/${segments.size} (HTTP ${sConn.responseCode})")
+                val endIdx = (startIdx + batchSize).coerceAtMost(totalSegs)
+                val batchResults = coroutineScope {
+                    (startIdx until endIdx).map { segIdx ->
+                        async(Dispatchers.IO) {
+                            var segBytes = fetchBytesWithRetry(segments[segIdx], referer, cookie, origin, userAgent)
+                            val key = aesKeyBytes
+                            if (key != null && key.size == 16) {
+                                val iv = explicitIv ?: ByteArray(16).also { arr ->
+                                    val seq = mediaSeq + segIdx
+                                    for (b in 0..7) arr[15 - b] = ((seq shr (b * 8)) and 0xFF).toByte()
+                                }
+                                val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+                                cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+                                segBytes = cipher.doFinal(segBytes)
+                            }
+                            segBytes
+                        }
+                    }.awaitAll()
                 }
-                var segBytes = sConn.inputStream.use { it.readBytes() }
-                sConn.disconnect()
-
-                val key = aesKeyBytes
-                if (key != null && key.size == 16) {
-                    val iv = explicitIv ?: ByteArray(16).also { arr ->
-                        val seq = mediaSeq + idx
-                        for (b in 0..7) arr[15 - b] = ((seq shr (b * 8)) and 0xFF).toByte()
-                    }
-                    val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-                    cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
-                    segBytes = cipher.doFinal(segBytes)
+                for (segBytes in batchResults) {
+                    out.write(segBytes)
+                    downloadedBytes += segBytes.size
                 }
-
-                out.write(segBytes)
-                downloadedBytes += segBytes.size
-                val pct = (((idx + 1) * 100) / segments.size).coerceIn(1, 99)
+                startIdx = endIdx
+                val pct = ((startIdx * 100) / totalSegs).coerceIn(1, 99)
                 onProgress(
                     MovieDownloadProgress(
                         percent = pct,
                         downloadedBytes = downloadedBytes,
-                        detail = "Đang lưu Download/$PUBLIC_SUBFOLDER • Đoạn ${idx + 1}/${segments.size} (${formatSize(downloadedBytes)} • $pct%)"
+                        detail = "Đang tải nhanh 6 luồng • $startIdx/$totalSegs đoạn (${formatSize(downloadedBytes)} • $pct%)"
                     )
                 )
             }

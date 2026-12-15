@@ -61,13 +61,24 @@ object MovieDownloadManager {
         }
     }
 
-    fun startDownload(ctx: Context, url: String, title: String, referer: String) {
+    fun startDownload(
+        ctx: Context,
+        url: String,
+        title: String,
+        referer: String,
+        cookie: String = "",
+        origin: String = "",
+        userAgent: String = ""
+    ) {
         val appCtx = ctx.applicationContext
         val intent = Intent(appCtx, MovieDownloadService::class.java).apply {
             action = MovieDownloadService.ACTION_START
             putExtra(MovieDownloadService.EXTRA_URL, url.trim())
             putExtra(MovieDownloadService.EXTRA_TITLE, title.trim())
             putExtra(MovieDownloadService.EXTRA_REFERER, referer.trim())
+            putExtra(MovieDownloadService.EXTRA_COOKIE, cookie.trim())
+            putExtra(MovieDownloadService.EXTRA_ORIGIN, origin.trim())
+            putExtra(MovieDownloadService.EXTRA_UA, userAgent.trim())
         }
         runCatching {
             ContextCompat.startForegroundService(appCtx, intent)
@@ -92,6 +103,9 @@ class MovieDownloadService : Service() {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_REFERER = "extra_referer"
+        const val EXTRA_COOKIE = "extra_cookie"
+        const val EXTRA_ORIGIN = "extra_origin"
+        const val EXTRA_UA = "extra_ua"
 
         private const val CHANNEL_ID = "movie_download_channel"
         private const val NOTIF_ID = 32091
@@ -124,17 +138,20 @@ class MovieDownloadService : Service() {
                 val url = intent.getStringExtra(EXTRA_URL).orEmpty()
                 val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
                 val referer = intent.getStringExtra(EXTRA_REFERER).orEmpty()
+                val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
+                val origin = intent.getStringExtra(EXTRA_ORIGIN).orEmpty()
+                val ua = intent.getStringExtra(EXTRA_UA).orEmpty()
                 if (url.isBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startDownloadJob(url, title, referer)
+                startDownloadJob(url, title, referer, cookie, origin, ua)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startDownloadJob(url: String, title: String, referer: String) {
+    private fun startDownloadJob(url: String, title: String, referer: String, cookie: String, origin: String, userAgent: String) {
         activeJob?.cancel()
         val displayTitle = title.ifBlank { "Đang tải phim..." }
         MovieDownloadManager.updateState(
@@ -152,7 +169,10 @@ class MovieDownloadService : Service() {
                 ctx = applicationContext,
                 rawUrl = url,
                 customTitle = title,
-                referer = referer
+                referer = referer,
+                cookie = cookie,
+                origin = origin,
+                userAgent = userAgent
             ) { prog ->
                 MovieDownloadManager.updateState(
                     MovieDownloadState(

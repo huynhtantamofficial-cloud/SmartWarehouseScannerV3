@@ -614,14 +614,24 @@ private fun AddOfflineMovieDialog(
         }
         WebVideoSnifferDialog(
             initialUrl = startUrl,
-            onCapturedStream = { streamUrl, pageUrl, pageTitle ->
+            onCapturedStream = { stream, pageUrl, pageTitle ->
                 showWebSniffer = false
-                urlText = streamUrl
-                refererText = pageUrl
+                urlText = stream.url
+                val effectiveRef = stream.referer.ifBlank { pageUrl }
+                refererText = effectiveRef
                 if (titleText.isBlank() && pageTitle.isNotBlank()) {
                     titleText = pageTitle.take(60)
                 }
-                startBackgroundDownload(streamUrl, pageUrl)
+                MovieDownloadManager.startDownload(
+                    ctx = ctx,
+                    url = stream.url,
+                    title = titleText,
+                    referer = effectiveRef,
+                    cookie = stream.cookie,
+                    origin = stream.origin,
+                    userAgent = stream.userAgent
+                )
+                onDismiss()
             },
             onDismiss = { showWebSniffer = false }
         )
@@ -632,6 +642,10 @@ private data class SniffedVideoStream(
     val url: String,
     val score: Int,
     val tag: String,
+    val referer: String = "",
+    val origin: String = "",
+    val cookie: String = "",
+    val userAgent: String = "",
     val detectedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -749,14 +763,17 @@ private fun scoreMovieStreamCandidate(rawUrl: String, headers: Map<String, Strin
         isMkv -> "MKV"
         else -> "Video"
     }
-    return SniffedVideoStream(url = u, score = score, tag = tag)
+    val hRef = headers?.entries?.firstOrNull { it.key.equals("Referer", true) }?.value.orEmpty()
+    val hOrg = headers?.entries?.firstOrNull { it.key.equals("Origin", true) }?.value.orEmpty()
+    val hUa = headers?.entries?.firstOrNull { it.key.equals("User-Agent", true) }?.value.orEmpty()
+    return SniffedVideoStream(url = u, score = score, tag = tag, referer = hRef, origin = hOrg, userAgent = hUa)
 }
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebVideoSnifferDialog(
     initialUrl: String,
-    onCapturedStream: (streamUrl: String, pageUrl: String, pageTitle: String) -> Unit,
+    onCapturedStream: (stream: SniffedVideoStream, pageUrl: String, pageTitle: String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
@@ -845,7 +862,22 @@ private fun WebVideoSnifferDialog(
                                 )
                             }
                             Button(
-                                onClick = { onCapturedStream(captured.url, currentPageUrl, currentPageTitle) },
+                                onClick = {
+                                    val ck = runCatching {
+                                        val c1 = CookieManager.getInstance().getCookie(captured.url).orEmpty()
+                                        val c2 = CookieManager.getInstance().getCookie(currentPageUrl).orEmpty()
+                                        listOf(c1, c2).filter { it.isNotBlank() }.distinct().joinToString("; ")
+                                    }.getOrDefault("")
+                                    val ua = runCatching { webViewRef?.settings?.userAgentString.orEmpty() }.getOrDefault("")
+                                    onCapturedStream(
+                                        captured.copy(
+                                            cookie = captured.cookie.ifBlank { ck },
+                                            userAgent = captured.userAgent.ifBlank { ua }
+                                        ),
+                                        currentPageUrl,
+                                        currentPageTitle
+                                    )
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                                 modifier = Modifier.height(34.dp)
