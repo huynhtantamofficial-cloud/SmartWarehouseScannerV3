@@ -629,7 +629,8 @@ private fun AddOfflineMovieDialog(
                     referer = effectiveRef,
                     cookie = stream.cookie,
                     origin = stream.origin,
-                    userAgent = stream.userAgent
+                    userAgent = stream.userAgent,
+                    inlinePlaylist = stream.inlinePlaylist
                 )
                 onDismiss()
             },
@@ -646,6 +647,7 @@ private data class SniffedVideoStream(
     val origin: String = "",
     val cookie: String = "",
     val userAgent: String = "",
+    val inlinePlaylist: String = "",
     val detectedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -697,6 +699,23 @@ private val JS_STREAM_HOOK = """
       });
     };
   }
+  if (window.URL && window.URL.createObjectURL) {
+    var origCreateObj = window.URL.createObjectURL;
+    window.URL.createObjectURL = function(obj) {
+      try {
+        if (obj && typeof obj.text === 'function' && obj.size > 20 && obj.size < 2000000) {
+          obj.text().then(function(t) {
+            if (t && t.trim().indexOf('#EXTM3U') === 0) {
+              if (typeof AndroidSniffer !== 'undefined') {
+                AndroidSniffer.onHlsTextDetected(t, window.location.href);
+              }
+            }
+          }).catch(function(){});
+        }
+      } catch(e){}
+      return origCreateObj.apply(this, arguments);
+    };
+  }
   setInterval(function() {
     try {
       var vids = document.querySelectorAll('video');
@@ -740,9 +759,7 @@ private fun scoreMovieStreamCandidate(rawUrl: String, headers: Map<String, Strin
         low.contains("/manifest") || low.contains("playlist")
     val isMp4 = pathOnly.endsWith(".mp4") || low.contains(".mp4?") || low.contains("videoplayback") || low.contains("mime=video")
     val isMkv = pathOnly.endsWith(".mkv") || low.contains(".mkv?")
-    val hasRangeHeader = headers?.keys?.any { it.equals("Range", true) } == true
-
-    if (!isM3u8 && !isDisguisedHls && !isMp4 && !isMkv && !hasRangeHeader) return null
+    if (!isM3u8 && !isDisguisedHls && !isMp4 && !isMkv) return null
 
     var score = when {
         isM3u8 -> 110
@@ -907,6 +924,22 @@ private fun WebVideoSnifferDialog(
                                     @JavascriptInterface
                                     fun onHlsDetected(u: String) {
                                         wv.post { recordCandidate(u, forceHls = true) }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onHlsTextDetected(playlistText: String, baseUrl: String) {
+                                        if (playlistText.trimStart().startsWith("#EXTM3U")) {
+                                            wv.post {
+                                                val effBase = baseUrl.ifBlank { currentPageUrl }
+                                                bestStream = SniffedVideoStream(
+                                                    url = effBase,
+                                                    score = 200,
+                                                    tag = "HLS Blob (Trọn tập)",
+                                                    referer = currentPageUrl,
+                                                    inlinePlaylist = playlistText
+                                                )
+                                            }
+                                        }
                                     }
 
                                     @JavascriptInterface

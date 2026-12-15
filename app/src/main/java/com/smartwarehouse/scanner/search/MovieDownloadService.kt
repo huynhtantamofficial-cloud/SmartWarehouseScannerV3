@@ -68,9 +68,18 @@ object MovieDownloadManager {
         referer: String,
         cookie: String = "",
         origin: String = "",
-        userAgent: String = ""
+        userAgent: String = "",
+        inlinePlaylist: String = ""
     ) {
         val appCtx = ctx.applicationContext
+        var playlistPath = ""
+        if (inlinePlaylist.trimStart().startsWith("#EXTM3U")) {
+            runCatching {
+                val f = java.io.File(appCtx.cacheDir, "inline_hls_${System.currentTimeMillis()}.m3u8")
+                f.writeText(inlinePlaylist, Charsets.UTF_8)
+                playlistPath = f.absolutePath
+            }
+        }
         val intent = Intent(appCtx, MovieDownloadService::class.java).apply {
             action = MovieDownloadService.ACTION_START
             putExtra(MovieDownloadService.EXTRA_URL, url.trim())
@@ -79,6 +88,7 @@ object MovieDownloadManager {
             putExtra(MovieDownloadService.EXTRA_COOKIE, cookie.trim())
             putExtra(MovieDownloadService.EXTRA_ORIGIN, origin.trim())
             putExtra(MovieDownloadService.EXTRA_UA, userAgent.trim())
+            putExtra(MovieDownloadService.EXTRA_INLINE_PLAYLIST_PATH, playlistPath)
         }
         runCatching {
             ContextCompat.startForegroundService(appCtx, intent)
@@ -106,6 +116,7 @@ class MovieDownloadService : Service() {
         const val EXTRA_COOKIE = "extra_cookie"
         const val EXTRA_ORIGIN = "extra_origin"
         const val EXTRA_UA = "extra_ua"
+        const val EXTRA_INLINE_PLAYLIST_PATH = "extra_inline_playlist_path"
 
         private const val CHANNEL_ID = "movie_download_channel"
         private const val NOTIF_ID = 32091
@@ -141,17 +152,26 @@ class MovieDownloadService : Service() {
                 val cookie = intent.getStringExtra(EXTRA_COOKIE).orEmpty()
                 val origin = intent.getStringExtra(EXTRA_ORIGIN).orEmpty()
                 val ua = intent.getStringExtra(EXTRA_UA).orEmpty()
+                val plPath = intent.getStringExtra(EXTRA_INLINE_PLAYLIST_PATH).orEmpty()
+                val inlinePl = if (plPath.isNotBlank()) {
+                    runCatching {
+                        val f = java.io.File(plPath)
+                        val txt = if (f.exists()) f.readText(Charsets.UTF_8) else ""
+                        runCatching { f.delete() }
+                        txt
+                    }.getOrDefault("")
+                } else ""
                 if (url.isBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                startDownloadJob(url, title, referer, cookie, origin, ua)
+                startDownloadJob(url, title, referer, cookie, origin, ua, inlinePl)
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startDownloadJob(url: String, title: String, referer: String, cookie: String, origin: String, userAgent: String) {
+    private fun startDownloadJob(url: String, title: String, referer: String, cookie: String, origin: String, userAgent: String, inlinePlaylist: String) {
         activeJob?.cancel()
         val displayTitle = title.ifBlank { "Đang tải phim..." }
         MovieDownloadManager.updateState(
@@ -172,7 +192,8 @@ class MovieDownloadService : Service() {
                 referer = referer,
                 cookie = cookie,
                 origin = origin,
-                userAgent = userAgent
+                userAgent = userAgent,
+                inlinePlaylist = inlinePlaylist
             ) { prog ->
                 MovieDownloadManager.updateState(
                     MovieDownloadState(

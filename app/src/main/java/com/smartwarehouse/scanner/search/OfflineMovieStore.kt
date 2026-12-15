@@ -488,6 +488,7 @@ object OfflineMovieStore {
         cookie: String = "",
         origin: String = "",
         userAgent: String = "",
+        inlinePlaylist: String = "",
         onProgress: (MovieDownloadProgress) -> Unit
     ): Result<OfflineMovieItem> = withContext(Dispatchers.IO) {
         runCatching {
@@ -502,6 +503,30 @@ object OfflineMovieStore {
                 guessedName.takeIf { it.length >= 2 } ?: "Phim_${ship32Fmt(System.currentTimeMillis(), "ddMM_HHmm")}"
             }
 
+            val stamp = ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")
+            val target: PublicOutputTarget
+            var finalBytes = 0L
+
+            if (inlinePlaylist.trimStart().startsWith("#EXTM3U")) {
+                onProgress(MovieDownloadProgress(1, 0L, "Đang xử lý danh sách phát HLS từ trình phát..."))
+                target = openPublicDownloadTarget(ctx, "${title}_$stamp.ts", "video/mp2t")
+                try {
+                    finalBytes = downloadHlsToStream(
+                        basePlaylistUrl = cleanUrl,
+                        rawPlaylist = inlinePlaylist,
+                        referer = referer,
+                        cookie = cookie,
+                        origin = origin,
+                        userAgent = userAgent,
+                        rawOutStream = target.outputStream,
+                        onProgress = onProgress
+                    )
+                    target.markComplete()
+                } catch (e: Throwable) {
+                    target.cleanupOnFail()
+                    throw e
+                }
+            } else {
             onProgress(MovieDownloadProgress(0, 0L, "Đang kết nối máy chủ video..."))
             val conn = openStreamConn(cleanUrl, referer, cookie, origin, userAgent)
             val code = conn.responseCode
@@ -521,10 +546,6 @@ object OfflineMovieStore {
                 contentType.contains("mpegurl") ||
                 contentType.contains("x-mpegurl") ||
                 headText.startsWith("#EXTM3U")
-
-            val stamp = ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")
-            val target: PublicOutputTarget
-            var finalBytes = 0L
 
             if (isM3u8) {
                 val playlistText = pbStream.bufferedReader().use { it.readText() }
@@ -586,6 +607,8 @@ object OfflineMovieStore {
                 } finally {
                     conn.disconnect()
                 }
+            }
+
             }
 
             require(finalBytes > 10_240L) {
