@@ -485,15 +485,23 @@ object OfflineMovieStore {
             }
             val contentType = conn.contentType.orEmpty().lowercase()
             val finalUrl = conn.url.toString()
+            val pbStream = PushbackInputStream(conn.inputStream, 512)
+            val headBuf = ByteArray(512)
+            val headRead = pbStream.read(headBuf)
+            val headText = if (headRead > 0) String(headBuf, 0, headRead, Charsets.UTF_8).trimStart() else ""
+            if (headRead > 0) pbStream.unread(headBuf, 0, headRead)
+
             val isM3u8 = finalUrl.substringBefore('?').endsWith(".m3u8", true) ||
-                contentType.contains("mpegurl") || contentType.contains("x-mpegurl")
+                contentType.contains("mpegurl") ||
+                contentType.contains("x-mpegurl") ||
+                headText.startsWith("#EXTM3U")
 
             val stamp = ship32Fmt(System.currentTimeMillis(), "yyyyMMdd_HHmm")
             val target: PublicOutputTarget
             var finalBytes = 0L
 
             if (isM3u8) {
-                val playlistText = conn.inputStream.bufferedReader().use { it.readText() }
+                val playlistText = pbStream.bufferedReader().use { it.readText() }
                 conn.disconnect()
                 target = openPublicDownloadTarget(ctx, "${title}_$stamp.ts", "video/mp2t")
                 try {
@@ -504,7 +512,8 @@ object OfflineMovieStore {
                     throw e
                 }
             } else {
-                if (contentType.contains("text/html")) {
+                if (contentType.contains("text/html") || headText.startsWith("<!DOCTYPE", true) || headText.startsWith("<html", true)) {
+                    runCatching { pbStream.close() }
                     conn.disconnect()
                     error("Đây là link trang web HTML. Bấm \"Mở web tự bắt link phim\" rồi nhấn Play video để bắt link tải!")
                 }
@@ -517,7 +526,7 @@ object OfflineMovieStore {
                 target = openPublicDownloadTarget(ctx, "${title}_$stamp.$ext", mime)
                 val totalLen = conn.contentLengthLong
                 try {
-                    conn.inputStream.use { inp ->
+                    pbStream.use { inp ->
                         BufferedOutputStream(target.outputStream, 65536).use { out ->
                             val buf = ByteArray(32768)
                             var downloaded = 0L

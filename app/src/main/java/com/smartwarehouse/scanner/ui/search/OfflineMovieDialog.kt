@@ -635,7 +635,67 @@ private data class SniffedVideoStream(
     val detectedAtMs: Long = System.currentTimeMillis()
 )
 
-private fun scoreMovieStreamCandidate(rawUrl: String): SniffedVideoStream? {
+private val JS_STREAM_HOOK = """
+(function(){
+  if (window.__swSnifferInstalled) return;
+  window.__swSnifferInstalled = true;
+  function reportHls(u) {
+    try { if (u && typeof AndroidSniffer !== 'undefined') AndroidSniffer.onHlsDetected(String(u)); } catch(e){}
+  }
+  function reportVideo(u) {
+    try { if (u && typeof AndroidSniffer !== 'undefined') AndroidSniffer.onVideoSrc(String(u)); } catch(e){}
+  }
+  var origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(m, u) {
+    this.__swUrl = u;
+    return origOpen.apply(this, arguments);
+  };
+  var origSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function() {
+    this.addEventListener('load', function() {
+      try {
+        if (this.responseType === '' || this.responseType === 'text') {
+          var t = this.responseText;
+          if (t && t.trim().indexOf('#EXTM3U') === 0) {
+            reportHls(this.responseURL || this.__swUrl);
+          }
+        }
+      } catch(e){}
+    });
+    return origSend.apply(this, arguments);
+  };
+  if (window.fetch) {
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+      return origFetch.apply(this, arguments).then(function(res) {
+        try {
+          var ct = (res.headers && res.headers.get('content-type')) ? res.headers.get('content-type').toLowerCase() : '';
+          if (ct.indexOf('mpegurl') >= 0 || ct.indexOf('text/') >= 0 || ct === '' || ct.indexOf('octet-stream') >= 0) {
+            res.clone().text().then(function(t) {
+              if (t && t.trim().indexOf('#EXTM3U') === 0) {
+                reportHls(res.url || reqUrl);
+              }
+            }).catch(function(){});
+          }
+        } catch(e){}
+        return res;
+      });
+    };
+  }
+  setInterval(function() {
+    try {
+      var vids = document.querySelectorAll('video');
+      for (var i = 0; i < vids.length; i++) {
+        var s = vids[i].currentSrc || vids[i].src;
+        if (s && s.indexOf('http') === 0) reportVideo(s);
+      }
+    } catch(e){}
+  }, 2000);
+})();
+""".trimIndent()
+
+private fun scoreMovieStreamCandidate(rawUrl: String, headers: Map<String, String>? = null, forceHls: Boolean = false): SniffedVideoStream? {
     val u = rawUrl.trim()
     if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) return null
     val low = u.lowercase()
@@ -644,40 +704,50 @@ private fun scoreMovieStreamCandidate(rawUrl: String): SniffedVideoStream? {
     // Loại bỏ triệt để banner quảng cáo, logo, ảnh động webm/gif, icon, tracking
     val blockedKeywords = listOf(
         "/images/", "/image/", "/img/", "/banner", "/logo", "/ads/", "/ad/", "/adv/",
-        "jackpot", "casino", "bet", "uk88", "bom88", "fb88", "kubet", "go88", "sunwin",
+        "jackpot", "casino", "uk88", "bom88", "fb88", "kubet", "go88", "sunwin",
         "hitclub", "b52", "789club", "tx88", "shbet", "jun88", "hi88", "f8bet", "new88",
         "doubleclick", "googlesyndication", "googleadservices", "popads", "exoclick",
         "/games/", "featured-aliases", "/promo", "/thumb", "/preview", "/avatar", "/icon",
-        "analytics", "tracker", "pixel"
+        "analytics", "tracker", "pixel", "favicon", "gravatar"
     )
     if (blockedKeywords.any { low.contains(it) }) return null
 
-    // Bỏ qua các mảnh phân đoạn và webm banner
-    if (pathOnly.endsWith(".ts") || pathOnly.endsWith(".m4s") || pathOnly.endsWith(".vtt") ||
-        pathOnly.endsWith(".jpg") || pathOnly.endsWith(".png") || pathOnly.endsWith(".webp") ||
-        pathOnly.endsWith(".gif") || pathOnly.endsWith(".webm")
-    ) return null
+    if (forceHls) {
+        return SniffedVideoStream(url = u, score = 140, tag = "HLS (M3U8)")
+    }
 
-    val isM3u8 = pathOnly.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("/m3u8")
-    val isMp4 = pathOnly.endsWith(".mp4") || low.contains(".mp4?")
+    // Bỏ qua các tệp tĩnh / phân đoạn không phải link phát chính
+    val ignoredExts = listOf(".ts", ".m4s", ".vtt", ".srt", ".ass", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".webm", ".css", ".js", ".woff", ".woff2", ".ttf", ".svg", ".ico")
+    if (ignoredExts.any { pathOnly.endsWith(it) }) return null
+
+    val isM3u8 = pathOnly.endsWith(".m3u8") || low.contains(".m3u8?") || low.contains("m3u8")
+    val isDisguisedHls = pathOnly.endsWith("master.txt") || pathOnly.endsWith("playlist.txt") ||
+        pathOnly.endsWith("index.txt") || low.contains("/hls/") || low.contains("chunklist") ||
+        low.contains("/manifest") || low.contains("playlist")
+    val isMp4 = pathOnly.endsWith(".mp4") || low.contains(".mp4?") || low.contains("videoplayback") || low.contains("mime=video")
     val isMkv = pathOnly.endsWith(".mkv") || low.contains(".mkv?")
-    if (!isM3u8 && !isMp4 && !isMkv) return null
+    val hasRangeHeader = headers?.keys?.any { it.equals("Range", true) } == true
+
+    if (!isM3u8 && !isDisguisedHls && !isMp4 && !isMkv && !hasRangeHeader) return null
 
     var score = when {
-        isM3u8 -> 100
-        isMp4 -> 80
-        else -> 70
+        isM3u8 -> 110
+        isDisguisedHls -> 95
+        isMp4 -> 85
+        isMkv -> 75
+        else -> 70 // Range header video stream
     }
-    if (isM3u8 && (low.contains("master") || low.contains("playlist") || low.contains("index"))) {
-        score += 20
+    if ((isM3u8 || isDisguisedHls) && (low.contains("master") || low.contains("playlist") || low.contains("index"))) {
+        score += 15
     }
     if (low.contains("1080") || low.contains("720") || low.contains("hd")) {
-        score += 10
+        score += 8
     }
     val tag = when {
-        isM3u8 -> "HLS (M3U8)"
+        isM3u8 || isDisguisedHls -> "HLS"
         isMp4 -> "MP4"
-        else -> "MKV"
+        isMkv -> "MKV"
+        else -> "Video"
     }
     return SniffedVideoStream(url = u, score = score, tag = tag)
 }
@@ -696,10 +766,9 @@ private fun WebVideoSnifferDialog(
     var bestStream by remember { mutableStateOf<SniffedVideoStream?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
 
-    fun recordCandidate(raw: String) {
-        val cand = scoreMovieStreamCandidate(raw) ?: return
+    fun recordCandidate(raw: String, headers: Map<String, String>? = null, forceHls: Boolean = false) {
+        val cand = scoreMovieStreamCandidate(raw, headers, forceHls) ?: return
         val cur = bestStream
-        // Luôn ưu tiên link phim có điểm cao hơn (M3U8 master > M3U8 > MP4) hoặc luồng mới nhất cùng mức điểm khi chuyển tập
         if (cur == null || cand.score >= cur.score) {
             bestStream = cand
         }
@@ -793,13 +862,28 @@ private fun WebVideoSnifferDialog(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     factory = { context ->
                         WebView(context).apply {
+                            val wv = this
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
                             settings.mediaPlaybackRequiresUserGesture = false
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             CookieManager.getInstance().setAcceptCookie(true)
-                            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                            CookieManager.getInstance().setAcceptThirdPartyCookies(wv, true)
+                            addJavascriptInterface(
+                                object {
+                                    @JavascriptInterface
+                                    fun onHlsDetected(u: String) {
+                                        wv.post { recordCandidate(u, forceHls = true) }
+                                    }
+
+                                    @JavascriptInterface
+                                    fun onVideoSrc(u: String) {
+                                        wv.post { recordCandidate(u) }
+                                    }
+                                },
+                                "AndroidSniffer"
+                            )
                             webChromeClient = object : WebChromeClient() {
                                 override fun onReceivedTitle(view: WebView?, title: String?) {
                                     if (!title.isNullOrBlank()) currentPageTitle = title
@@ -808,7 +892,9 @@ private fun WebVideoSnifferDialog(
                             webViewClient = object : WebViewClient() {
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     if (!url.isNullOrBlank() && url.startsWith("http")) {
-                                        if (url != currentPageUrl) {
+                                        val prevPath = currentPageUrl.substringBefore('?').substringBefore('#')
+                                        val nextPath = url.substringBefore('?').substringBefore('#')
+                                        if (prevPath != nextPath) {
                                             bestStream = null
                                         }
                                         address = url
@@ -823,29 +909,20 @@ private fun WebVideoSnifferDialog(
                                         currentPageUrl = url
                                         MovieDownloadManager.saveLastBrowserUrl(context, url)
                                     }
-                                }
-
-                                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                                    if (!url.isNullOrBlank() && url.startsWith("http")) {
-                                        if (url != currentPageUrl) {
-                                            bestStream = null
-                                        }
-                                        address = url
-                                        currentPageUrl = url
-                                        MovieDownloadManager.saveLastBrowserUrl(context, url)
-                                    }
+                                    view?.evaluateJavascript(JS_STREAM_HOOK, null)
                                 }
 
                                 override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                                     val reqUrl = request?.url?.toString().orEmpty()
                                     if (reqUrl.isNotEmpty()) {
-                                        post { recordCandidate(reqUrl) }
+                                        val hdrs = request?.requestHeaders
+                                        wv.post { recordCandidate(reqUrl, hdrs) }
                                     }
                                     return super.shouldInterceptRequest(view, request)
                                 }
                             }
                             loadUrl(initialUrl)
-                            webViewRef = this
+                            webViewRef = wv
                         }
                     }
                 )
