@@ -177,35 +177,131 @@ object DailyDiaryStore {
         return dst.absolutePath
     }
 
-    fun buildStampLines(
-        includeDateTime: Boolean,
-        dateTimeText: String,
-        includeAddress: Boolean,
-        addressText: String,
-        issueNote: String,
-        expenseAmount: Long
-    ): List<String> {
-        val out = mutableListOf<String>()
-        if (includeDateTime && dateTimeText.isNotBlank()) out += "🕒 ${dateTimeText.trim()}"
-        if (includeAddress && addressText.isNotBlank()) out += "📍 ${addressText.trim()}"
+    fun cleanAddress(raw: String): String {
+        var s = raw.trim()
+        s = s.replace(Regex("\s*\(-?\d+\.\d+,\s*-?\d+\.\d+\)\s*$"), "")
+        s = s.replace(Regex("^[A-Z0-9]{4,8}\+[A-Z0-9]{2,4},?\s*"), "")
+        s = s.replace(Regex(",?\s*(Việt Nam|Vietnam)\s*$", RegexOption.IGNORE_CASE), "")
+        return s.trim().trimEnd(',').trim()
+    }
+
+    fun buildMainLine(issueNote: String, expenseAmount: Long): String {
         val cleanNote = issueNote.trim()
         val expStr = if (expenseAmount > 0L) formatMoneyVnd(expenseAmount) else ""
-        if (cleanNote.isNotEmpty() && expStr.isNotEmpty()) {
-            out += "📝 $cleanNote • 💰 $expStr"
-        } else if (cleanNote.isNotEmpty()) {
-            out += "📝 $cleanNote"
-        } else if (expStr.isNotEmpty()) {
-            out += "💰 Chi tiêu: $expStr"
+        return when {
+            cleanNote.isNotEmpty() && expStr.isNotEmpty() -> "$cleanNote  •  $expStr"
+            cleanNote.isNotEmpty() -> cleanNote
+            expStr.isNotEmpty() -> "Chi tiêu: $expStr"
+            else -> ""
         }
-        return out
     }
+
+    fun stampDiaryPhoto(
+        filePath: String,
+        mainLine: String,
+        dateTimeLine: String,
+        addressLine: String,
+        xFrac: Float,
+        yFrac: Float,
+        sizeScale: Float = 1.0f,
+        textColorArgb: Int = Color.WHITE,
+        withDarkBg: Boolean = false
+    ): Boolean = runCatching {
+        if (mainLine.isBlank() && dateTimeLine.isBlank() && addressLine.isBlank()) return false
+        val file = File(filePath)
+        if (!file.exists()) return false
+        val bmp = BitmapFactory.decodeFile(filePath, BitmapFactory.Options().apply { inMutable = true }) ?: return false
+        try {
+            val w = bmp.width.toFloat()
+            val h = bmp.height.toFloat()
+            val baseSize = (w * 0.032f * sizeScale).coerceIn(22f, 110f)
+            val mainSize = baseSize * 1.18f
+            val subSize = baseSize * 0.80f
+            val pad = baseSize * 0.45f
+            val maxTextW = w * 0.88f
+
+            val shadowColor = if (textColorArgb == Color.BLACK) Color.argb(180, 255, 255, 255) else Color.argb(220, 0, 0, 0)
+            val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = textColorArgb
+                textSize = mainSize
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                setShadowLayer(6f, 2.5f, 2.5f, shadowColor)
+            }
+            val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (textColorArgb == Color.BLACK) Color.argb(230, 30, 30, 30) else Color.argb(235, 245, 245, 245)
+                textSize = subSize
+                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                setShadowLayer(5f, 2f, 2f, shadowColor)
+            }
+
+            fun wrapText(raw: String, paint: Paint, maxLines: Int): List<String> {
+                val res = mutableListOf<String>()
+                var rest = raw.trim()
+                while (rest.isNotEmpty() && res.size < maxLines) {
+                    val count = paint.breakText(rest, true, maxTextW, null).coerceAtLeast(1)
+                    if (count >= rest.length) {
+                        res += rest
+                        break
+                    }
+                    val cut = rest.lastIndexOf(' ', count).takeIf { it > count / 2 } ?: count
+                    res += rest.substring(0, cut).trim()
+                    rest = rest.substring(cut).trim()
+                }
+                return res
+            }
+
+            val styledLines = mutableListOf<Pair<String, Boolean>>()
+            if (mainLine.isNotBlank()) wrapText(mainLine, mainPaint, 2).forEach { styledLines += it to true }
+            if (dateTimeLine.isNotBlank()) wrapText(dateTimeLine, subPaint, 1).forEach { styledLines += it to false }
+            if (addressLine.isNotBlank()) wrapText(addressLine, subPaint, 2).forEach { styledLines += it to false }
+            if (styledLines.isEmpty()) return false
+
+            val widest = styledLines.maxOf { (txt, isMain) -> (if (isMain) mainPaint else subPaint).measureText(txt) }
+            val totalTextH = styledLines.sumOf { (_, isMain) -> ((if (isMain) mainSize else subSize) * 1.28f).toDouble() }.toFloat()
+            val boxW = (widest + pad * 2f).coerceAtMost(w * 0.94f)
+            val boxH = (totalTextH + pad * 1.4f).coerceAtMost(h * 0.60f)
+
+            val bx = (xFrac * w).coerceIn(w * 0.02f, (w - boxW - w * 0.02f).coerceAtLeast(0f))
+            val by = (yFrac * h).coerceIn(h * 0.02f, (h - boxH - h * 0.02f).coerceAtLeast(0f))
+
+            val canvas = Canvas(bmp)
+            if (withDarkBg) {
+                val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (textColorArgb == Color.BLACK) Color.argb(170, 255, 255, 255) else Color.argb(145, 0, 0, 0)
+                }
+                canvas.drawRoundRect(RectF(bx, by, bx + boxW, by + boxH), pad * 0.55f, pad * 0.55f, bgPaint)
+            }
+
+            var y = by + pad * 0.7f
+            for ((txt, isMain) in styledLines) {
+                val p = if (isMain) mainPaint else subPaint
+                val sz = if (isMain) mainSize else subSize
+                y += sz
+                canvas.drawText(txt, bx + pad, y, p)
+                y += sz * 0.28f
+            }
+
+            val tmp = File(file.parentFile, "${file.name}.stamp.tmp")
+            FileOutputStream(tmp).use { bmp.compress(Bitmap.CompressFormat.JPEG, 93, it) }
+            if (file.exists()) file.delete()
+            tmp.renameTo(file)
+            true
+        } finally {
+            bmp.recycle()
+        }
+    }.getOrDefault(false)
 
     fun commitNewEntry(
         ctx: Context,
         tempPhotoPaths: List<String>,
-        stampLines: List<String>,
+        mainLine: String,
+        dateTimeLine: String,
+        addressLine: String,
         xFrac: Float,
         yFrac: Float,
+        sizeScale: Float,
+        textColorArgb: Int,
+        withDarkBg: Boolean,
         stampAllPhotos: Boolean,
         selectedPhotoIndex: Int,
         address: String,
@@ -216,6 +312,7 @@ object DailyDiaryStore {
         val dayKey = formatDayKey(createdAtMs)
         val destDir = dayPhotoDir(ctx, dayKey)
         val savedPaths = mutableListOf<String>()
+        val hasStamp = mainLine.isNotBlank() || dateTimeLine.isNotBlank() || addressLine.isNotBlank()
 
         tempPhotoPaths.forEachIndexed { idx, tmpPath ->
             val src = File(tmpPath)
@@ -225,9 +322,19 @@ object DailyDiaryStore {
             src.copyTo(dst, overwrite = true)
             src.delete()
 
-            val shouldStamp = stampLines.isNotEmpty() && (stampAllPhotos || idx == selectedPhotoIndex)
+            val shouldStamp = hasStamp && (stampAllPhotos || idx == selectedPhotoIndex)
             if (shouldStamp) {
-                PhotoStampHelper.stampPhoto(dst.absolutePath, stampLines, xFrac, yFrac)
+                stampDiaryPhoto(
+                    filePath = dst.absolutePath,
+                    mainLine = mainLine,
+                    dateTimeLine = dateTimeLine,
+                    addressLine = addressLine,
+                    xFrac = xFrac,
+                    yFrac = yFrac,
+                    sizeScale = sizeScale,
+                    textColorArgb = textColorArgb,
+                    withDarkBg = withDarkBg
+                )
             }
             exportCopyToPublicFolder(ctx, dst, dayKey, fileName)
             savedPaths += dst.absolutePath

@@ -20,10 +20,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +36,7 @@ import com.smartwarehouse.scanner.search.*
 import kotlinx.coroutines.*
 import java.io.File
 import kotlin.math.max
+import kotlin.math.min
 
 private fun loadDiaryBmp(path: String?, maxDim: Int): ImageBitmap? {
     if (path.isNullOrBlank() || !File(path).exists()) return null
@@ -338,13 +341,14 @@ private fun DiaryCaptureAndEditDialog(
     onDismiss: () -> Unit
 ) {
     val ctx = LocalContext.current
+    val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val createdMs = remember { System.currentTimeMillis() }
     val todayKey = remember { DailyDiaryStore.formatDayKey(createdMs) }
 
     val tempPhotos = remember { mutableStateListOf<String>() }
     var selectedIdx by remember { mutableIntStateOf(0) }
-    var showCamera by remember { mutableStateOf(true) } // Mở thẳng camera chụp ảnh trước
+    var showCamera by remember { mutableStateOf(true) }
     var imgVer by remember { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
 
@@ -356,13 +360,33 @@ private fun DiaryCaptureAndEditDialog(
     var expenseText by remember { mutableStateOf("") }
     var stampAllPhotos by remember { mutableStateOf(true) }
 
+    // Tùy biến kiểu chữ: Cỡ chữ (Nhỏ/Vừa/Lớn), Màu chữ, Có nền mờ hay Không nền (viền bóng)
+    var sizeScale by remember { mutableFloatStateOf(0.95f) }
+    var colorIdx by remember { mutableIntStateOf(0) } // 0=Trắng, 1=Vàng, 2=Xanh lá, 3=Đen
+    var withDarkBg by remember { mutableStateOf(false) }
+
+    // Vị trí tính theo tỷ lệ của ảnh thật (0..1)
     var xFrac by remember { mutableFloatStateOf(0.04f) }
-    var yFrac by remember { mutableFloatStateOf(0.72f) }
+    var yFrac by remember { mutableFloatStateOf(0.74f) }
     var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val colorChoices = remember {
+        listOf(
+            "Trắng" to (Color.White to android.graphics.Color.WHITE),
+            "Vàng" to (Color(0xFFFFEA00) to android.graphics.Color.rgb(255, 234, 0)),
+            "Xanh" to (Color(0xFF69F0AE) to android.graphics.Color.rgb(105, 240, 174)),
+            "Đen" to (Color.Black to android.graphics.Color.BLACK)
+        )
+    }
+    val activeComposeColor = colorChoices[colorIdx].second.first
+    val activeAndroidColor = colorChoices[colorIdx].second.second
+    val activeShadowColor = if (colorIdx == 3) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.9f)
 
     LaunchedEffect(Unit) {
         val loc = withContext(Dispatchers.IO) { PhotoStampHelper.getLocationLine(ctx) }
-        if (!loc.isNullOrBlank() && addressText.isBlank()) addressText = loc
+        if (!loc.isNullOrBlank() && addressText.isBlank()) {
+            addressText = DailyDiaryStore.cleanAddress(loc)
+        }
     }
 
     fun cleanupTemps() {
@@ -384,9 +408,10 @@ private fun DiaryCaptureAndEditDialog(
     }
 
     val parsedExpense = remember(expenseText) { DailyDiaryStore.parseMoneyVnd(expenseText) }
-    val previewLines = remember(includeDateTime, dateTimeText, includeAddress, addressText, issueNote, parsedExpense) {
-        DailyDiaryStore.buildStampLines(includeDateTime, dateTimeText, includeAddress, addressText, issueNote, parsedExpense)
-    }
+    val mainLine = remember(issueNote, parsedExpense) { DailyDiaryStore.buildMainLine(issueNote, parsedExpense) }
+    val dtLine = if (includeDateTime) dateTimeText.trim() else ""
+    val addrLine = if (includeAddress) addressText.trim() else ""
+    val hasAnyStamp = mainLine.isNotBlank() || dtLine.isNotBlank() || addrLine.isNotBlank()
 
     if (showCamera) {
         Ship32CameraDialog(
@@ -418,52 +443,109 @@ private fun DiaryCaptureAndEditDialog(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Chỉnh sửa & Lồng chữ trước khi lưu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Thư mục: $todayKey • Kéo khung chữ để chọn vị trí", color = Color(0xFFE1BEE7), fontSize = 10.5.sp)
+                        Text("Thư mục: $todayKey • Kéo chữ ngay trong khung ảnh", color = Color(0xFFE1BEE7), fontSize = 10.5.sp)
                     }
                     IconButton(onClick = { if (!saving) { cleanupTemps(); onDismiss() } }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, "Hủy", tint = Color.White)
                     }
                 }
 
-                // Khung xem trước ảnh + kéo vị trí lồng chữ
+                // Khung xem trước ảnh: tính đúng vùng ảnh thật (không tràn ra viền đen)
                 val curPath = tempPhotos.getOrNull(selectedIdx)
                 val curBmp = remember(curPath, imgVer) { loadDiaryBmp(curPath, 1600) }
                 Box(
-                    Modifier.fillMaxWidth().weight(0.46f).background(Color.Black).clipToBounds()
-                        .onSizeChanged { previewBoxSize = it }
-                        .pointerInput(Unit) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                if (previewBoxSize.width > 0 && previewBoxSize.height > 0) {
-                                    xFrac = (xFrac + drag.x / previewBoxSize.width.toFloat()).coerceIn(0.01f, 0.72f)
-                                    yFrac = (yFrac + drag.y / previewBoxSize.height.toFloat()).coerceIn(0.02f, 0.86f)
-                                }
-                            }
-                        },
+                    Modifier.fillMaxWidth().weight(0.45f).background(Color.Black).clipToBounds()
+                        .onSizeChanged { previewBoxSize = it },
                     contentAlignment = Alignment.Center
                 ) {
                     if (curBmp != null) {
+                        val bw = curBmp.width.toFloat().coerceAtLeast(1f)
+                        val bh = curBmp.height.toFloat().coerceAtLeast(1f)
+                        val boxW = previewBoxSize.width.toFloat().coerceAtLeast(1f)
+                        val boxH = previewBoxSize.height.toFloat().coerceAtLeast(1f)
+                        val fitScale = min(boxW / bw, boxH / bh)
+                        val dispW = bw * fitScale
+                        val dispH = bh * fitScale
+                        val ox = (boxW - dispW) / 2f
+                        val oy = (boxH - dispH) / 2f
+
                         Image(bitmap = curBmp, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                        if (previewLines.isNotEmpty() && previewBoxSize.width > 0 && previewBoxSize.height > 0) {
+
+                        if (hasAnyStamp && previewBoxSize.width > 0 && previewBoxSize.height > 0) {
+                            val maxOverlayWidthDp = with(density) { (dispW * 0.90f).toDp() }
+                            val mainFontSp = (13.5f * sizeScale).sp
+                            val subFontSp = (9.5f * sizeScale).sp
+                            val textShadow = Shadow(color = activeShadowColor, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
+
                             Box(
                                 Modifier.align(Alignment.TopStart)
                                     .offset {
                                         IntOffset(
-                                            (xFrac * previewBoxSize.width).toInt(),
-                                            (yFrac * previewBoxSize.height).toInt()
+                                            (ox + xFrac * dispW).toInt(),
+                                            (oy + yFrac * dispH).toInt()
                                         )
                                     }
-                                    .background(Color(0xAA000000), RoundedCornerShape(6.dp))
-                                    .border(1.dp, Color(0xFF00E676), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                    .widthIn(max = maxOverlayWidthDp)
+                                    .pointerInput(dispW, dispH) {
+                                        detectDragGestures { change, drag ->
+                                            change.consume()
+                                            if (dispW > 1f && dispH > 1f) {
+                                                xFrac = (xFrac + drag.x / dispW).coerceIn(0.02f, 0.70f)
+                                                yFrac = (yFrac + drag.y / dispH).coerceIn(0.02f, 0.86f)
+                                            }
+                                        }
+                                    }
+                                    .then(
+                                        if (withDarkBg) {
+                                            Modifier.background(
+                                                if (colorIdx == 3) Color.White.copy(alpha = 0.72f) else Color.Black.copy(alpha = 0.58f),
+                                                RoundedCornerShape(6.dp)
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .padding(horizontal = 6.dp, vertical = 4.dp)
                             ) {
-                                Column {
-                                    previewLines.forEach { ln ->
-                                        Text(ln, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    if (mainLine.isNotBlank()) {
+                                        Text(
+                                            mainLine,
+                                            color = activeComposeColor,
+                                            fontSize = mainFontSp,
+                                            fontWeight = FontWeight.Bold,
+                                            lineHeight = (16f * sizeScale).sp,
+                                            style = TextStyle(shadow = textShadow),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (dtLine.isNotBlank()) {
+                                        Text(
+                                            dtLine,
+                                            color = activeComposeColor.copy(alpha = 0.92f),
+                                            fontSize = subFontSp,
+                                            lineHeight = (12f * sizeScale).sp,
+                                            style = TextStyle(shadow = textShadow),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (addrLine.isNotBlank()) {
+                                        Text(
+                                            addrLine,
+                                            color = activeComposeColor.copy(alpha = 0.90f),
+                                            fontSize = subFontSp,
+                                            lineHeight = (12f * sizeScale).sp,
+                                            style = TextStyle(shadow = textShadow),
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
                         }
+
                         // Nút xoay & xóa ảnh đang chọn
                         Row(Modifier.align(Alignment.TopEnd).padding(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Surface(
@@ -498,9 +580,9 @@ private fun DiaryCaptureAndEditDialog(
                     }
                 }
 
-                // Khu vực chỉnh sửa thông tin trước khi lưu
+                // Khu vực chỉnh sửa thông tin & kiểu chữ
                 Column(
-                    Modifier.fillMaxWidth().weight(0.54f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().weight(0.55f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Dải ảnh đã chụp + nút Chụp thêm / Thư viện
@@ -508,7 +590,7 @@ private fun DiaryCaptureAndEditDialog(
                         tempPhotos.forEachIndexed { i, p ->
                             val tb = remember(p, imgVer) { loadDiaryBmp(p, 160) }
                             Box(
-                                Modifier.size(48.dp).clip(RoundedCornerShape(6.dp))
+                                Modifier.size(46.dp).clip(RoundedCornerShape(6.dp))
                                     .border(if (selectedIdx == i) 2.dp else 0.5.dp, if (selectedIdx == i) Color(0xFF00E676) else Color.Gray, RoundedCornerShape(6.dp))
                                     .clickable { selectedIdx = i },
                                 contentAlignment = Alignment.Center
@@ -516,11 +598,22 @@ private fun DiaryCaptureAndEditDialog(
                                 if (tb != null) Image(bitmap = tb, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                             }
                         }
-                        FilledTonalButton(onClick = { showCamera = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), modifier = Modifier.height(36.dp)) {
+                        FilledTonalButton(onClick = { showCamera = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), modifier = Modifier.height(34.dp)) {
                             Icon(Icons.Default.AddAPhoto, null, Modifier.size(15.dp)); Spacer(Modifier.width(3.dp)); Text("Chụp thêm", fontSize = 11.sp)
                         }
-                        OutlinedButton(onClick = { pickGallery.launch("image/*") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), modifier = Modifier.height(36.dp)) {
+                        OutlinedButton(onClick = { pickGallery.launch("image/*") }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp), modifier = Modifier.height(34.dp)) {
                             Icon(Icons.Default.PhotoLibrary, null, Modifier.size(15.dp)); Spacer(Modifier.width(3.dp)); Text("Thư viện", fontSize = 11.sp)
+                        }
+                    }
+
+                    // Thanh chỉnh kiểu chữ: Cỡ chữ + Nền + Màu chữ
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        FilterChip(selected = !withDarkBg, onClick = { withDarkBg = !withDarkBg }, label = { Text(if (withDarkBg) "Nền mờ" else "Không nền", fontSize = 11.sp, fontWeight = FontWeight.Bold) })
+                        listOf("Nhỏ" to 0.78f, "Vừa" to 0.95f, "Lớn" to 1.2f).forEach { (lbl, sc) ->
+                            FilterChip(selected = sizeScale == sc, onClick = { sizeScale = sc }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                        colorChoices.forEachIndexed { idx, (lbl, _) ->
+                            FilterChip(selected = colorIdx == idx, onClick = { colorIdx = idx }, label = { Text(lbl, fontSize = 11.sp) })
                         }
                     }
 
@@ -570,7 +663,7 @@ private fun DiaryCaptureAndEditDialog(
                         OutlinedTextField(
                             value = addressText,
                             onValueChange = { addressText = it },
-                            label = { Text("Địa chỉ / Địa điểm (tự lấy GPS hoặc gõ tay)", fontSize = 11.5.sp) },
+                            label = { Text("Địa chỉ / Địa điểm (có thể sửa gọn lại)", fontSize = 11.5.sp) },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -585,9 +678,14 @@ private fun DiaryCaptureAndEditDialog(
                                 val entry = DailyDiaryStore.commitNewEntry(
                                     ctx = ctx,
                                     tempPhotoPaths = tempPhotos.toList(),
-                                    stampLines = previewLines,
+                                    mainLine = mainLine,
+                                    dateTimeLine = dtLine,
+                                    addressLine = addrLine,
                                     xFrac = xFrac,
                                     yFrac = yFrac,
+                                    sizeScale = sizeScale,
+                                    textColorArgb = activeAndroidColor,
+                                    withDarkBg = withDarkBg,
                                     stampAllPhotos = stampAllPhotos,
                                     selectedPhotoIndex = selectedIdx,
                                     address = if (includeAddress) addressText else "",
