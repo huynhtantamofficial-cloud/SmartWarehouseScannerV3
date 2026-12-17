@@ -179,9 +179,9 @@ object DailyDiaryStore {
 
     fun cleanAddress(raw: String): String {
         var s = raw.trim()
-        s = s.replace(Regex("\s*\(-?\d+\.\d+,\s*-?\d+\.\d+\)\s*$"), "")
-        s = s.replace(Regex("^[A-Z0-9]{4,8}\+[A-Z0-9]{2,4},?\s*"), "")
-        s = s.replace(Regex(",?\s*(Việt Nam|Vietnam)\s*$", RegexOption.IGNORE_CASE), "")
+        s = s.replace(Regex("\\s*\\(-?\\d+\\.\\d+,\\s*-?\\d+\\.\\d+\\)\\s*$"), "")
+        s = s.replace(Regex("^[A-Z0-9]{4,8}\\+[A-Z0-9]{2,4},?\\s*"), "")
+        s = s.replace(Regex(",?\\s*(Việt Nam|Vietnam)\\s*$", RegexOption.IGNORE_CASE), "")
         return s.trim().trimEnd(',').trim()
     }
 
