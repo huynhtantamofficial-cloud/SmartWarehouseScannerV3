@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -369,6 +370,8 @@ private fun DiaryCaptureAndEditDialog(
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
+    val screenH = LocalConfiguration.current.screenHeightDp
+    val previewHeightDp = remember(screenH) { (screenH * 0.34f).coerceIn(200f, 275f).dp }
     val scope = rememberCoroutineScope()
     val createdMs = remember { System.currentTimeMillis() }
     val todayKey = remember { DailyDiaryStore.formatDayKey(createdMs) }
@@ -518,12 +521,14 @@ private fun DiaryCaptureAndEditDialog(
                     }
                 }
 
-                // Khung xem trước ảnh: tính đúng vùng ảnh thật
+                // Khung xem trước ảnh: cố định chiều cao để mở/đóng bàn phím mượt, không giật co giãn
                 val curPath = tempPhotos.getOrNull(selectedIdx)
-                val curBmp = remember(curPath, imgVer) { loadDiaryBmp(curPath, 1600) }
+                val curBmp by produceState<ImageBitmap?>(initialValue = null, curPath, imgVer) {
+                    value = withContext(Dispatchers.IO) { loadDiaryBmp(curPath, 1400) }
+                }
                 Box(
-                    Modifier.fillMaxWidth().weight(0.44f).background(Color.Black).clipToBounds()
-                        .onSizeChanged { previewBoxSize = it },
+                    Modifier.fillMaxWidth().height(previewHeightDp).background(Color.Black).clipToBounds()
+                        .onSizeChanged { sz -> if (sz != previewBoxSize) previewBoxSize = sz },
                     contentAlignment = Alignment.Center
                 ) {
                     if (curBmp != null) {
@@ -669,9 +674,9 @@ private fun DiaryCaptureAndEditDialog(
                     }
                 }
 
-                // Khu vực chỉnh sửa thông tin & kiểu chữ
+                // Khu vực chỉnh sửa thông tin & kiểu chữ (cuộn độc lập phía trên thanh Lưu cố định)
                 Column(
-                    Modifier.fillMaxWidth().weight(0.56f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Dải ảnh đã chụp + nút Chụp thêm / Thư viện
@@ -829,7 +834,15 @@ private fun DiaryCaptureAndEditDialog(
                         }
                     }
 
-                    // Nút xác nhận lưu
+                    Spacer(Modifier.height(10.dp))
+                }
+
+                // Thanh Lưu cố định dưới cùng — luôn hiện trọn vẹn, không bao giờ bị cắt mất góc
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Button(
                         enabled = !saving && (tempPhotos.isNotEmpty() || issueNote.isNotBlank() || parsedMag > 0L),
                         onClick = {
@@ -863,8 +876,9 @@ private fun DiaryCaptureAndEditDialog(
                                 }
                             }
                         },
+                        shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A148C)),
-                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).height(44.dp)
                     ) {
                         if (saving) {
                             CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
