@@ -284,9 +284,11 @@ object DailyDisciplineStore {
     }
 
     fun todayExpenseTotalVnd(ctx: Context, dayKey: String): Long {
-        return DailyDiaryStore.loadAll(ctx)
+        val diarySpent = DailyDiaryStore.loadAll(ctx)
             .filter { it.dayKey == dayKey && !it.isIncome }
             .sumOf { it.expenseAmount }
+        val standaloneSpent = PersonalExpenseStore.dayStandaloneExpenseVnd(ctx, dayKey)
+        return diarySpent + standaloneSpent
     }
 
     fun evaluateDay(ctx: Context, plan: DisciplineDayPlan): DisciplineHealthReport {
@@ -302,12 +304,15 @@ object DailyDisciplineStore {
 
         val prog = MinhProgressStore.load(ctx)
         val diaryToday = DailyDiaryStore.loadAll(ctx).filter { it.dayKey == plan.dayKey }
-        val todayNet = diaryToday.sumOf { it.signedAmount() }
-        val todaySpent = diaryToday.filter { !it.isIncome }.sumOf { it.expenseAmount }
+        val expToday = PersonalExpenseStore.loadAll(ctx).filter { it.dayKey == plan.dayKey }
+        val todayNet = diaryToday.sumOf { it.signedAmount() } + expToday.sumOf { it.signedAmount() }
+        val todaySpent = diaryToday.filter { !it.isIncome }.sumOf { it.expenseAmount } +
+            expToday.filter { !it.isIncome }.sumOf { it.amountVnd }
 
         val allTextBlob = buildString {
             plan.tasks.forEach { append(" ").append(it.title).append(" ").append(it.actualNote) }
             diaryToday.forEach { append(" ").append(it.issueNote) }
+            expToday.forEach { append(" ").append(it.reason) }
             append(" ").append(plan.reflection)
         }.lowercase()
 
@@ -339,7 +344,7 @@ object DailyDisciplineStore {
         val budgetLimit = prog.dailyBudgetLimitVnd
         if (todaySpent > budgetLimit) {
             warnings += "Chi tiêu hôm nay (${MinhDecisionEngine.formatSignedVnd(-todaySpent)}) vượt hạn mức ${MinhDecisionEngine.formatVnd(budgetLimit)}. Mai siết lại để giữ quỹ 5 cây vàng nhé!"
-        } else if (diaryToday.isNotEmpty()) {
+        } else if (diaryToday.isNotEmpty() || expToday.isNotEmpty()) {
             val kept = budgetLimit - todaySpent
             praises += "Giữ ví xuất sắc: Tiết kiệm được ${MinhDecisionEngine.formatVnd(kept)} dưới hạn mức ngày!"
         }
@@ -390,11 +395,16 @@ object DailyDisciplineStore {
                 appendLine("2. CÁC VIỆC ĐÃ XÓA KHỎI LỊCH GỢI Ý (${plan.deletedTitles.size}):")
                 plan.deletedTitles.forEach { appendLine("  - $it") }
             }
-            if (diaryToday.isNotEmpty()) {
+            val expTodayList = PersonalExpenseStore.loadAll(ctx).filter { it.dayKey == plan.dayKey }
+            if (diaryToday.isNotEmpty() || expTodayList.isNotEmpty()) {
                 appendLine()
-                appendLine("3. CHI TIÊU & ĂN UỐNG TỪ NHẬT KÝ ẢNH:")
+                appendLine("3. CHI TIÊU & THU NHẬP TRONG NGÀY (CHI TIÊU RIÊNG + NHẬT KÝ):")
+                expTodayList.forEach { e ->
+                    val locTag = if (e.location.isNotBlank()) " @ ${e.location}" else ""
+                    appendLine("  - ${WeeklyExpenseXlsxExporter.formatFullDateCell(e.timestampMs)}: ${e.reason}$locTag | ${MinhDecisionEngine.formatSignedVnd(e.signedAmount())}")
+                }
                 diaryToday.forEach { d ->
-                    appendLine("  - ${d.timeLabel}: ${d.issueNote.ifBlank { "(Không ghi chú)" }} | ${DailyDiaryStore.formatSignedMoneyVnd(d.signedAmount())}")
+                    appendLine("  - ${d.timeLabel} (Nhật ký): ${d.issueNote.ifBlank { "(Không ghi chú)" }} | ${DailyDiaryStore.formatSignedMoneyVnd(d.signedAmount())}")
                 }
             }
             if (prog.todayLogsDayKey == plan.dayKey && prog.todayLogs.isNotEmpty()) {

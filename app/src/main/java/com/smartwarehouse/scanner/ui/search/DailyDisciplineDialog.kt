@@ -92,13 +92,14 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     val storeVer by DailyDisciplineStore.version.collectAsState()
     val progVer by MinhProgressStore.version.collectAsState()
     val diaryVer by DailyDiaryStore.version.collectAsState()
+    val expVer by PersonalExpenseStore.version.collectAsState()
 
     var plan by remember(storeVer) { mutableStateOf(DailyDisciplineStore.getOrCreateToday(ctx)) }
     val prog = remember(progVer) { MinhProgressStore.load(ctx) }
     val rankStatus = remember(prog.totalXp, prog.useMarvelTheme) {
         MinhDecisionEngine.resolveLevel(prog.totalXp, prog.useMarvelTheme)
     }
-    val todaySpent = remember(diaryVer, plan.dayKey) {
+    val todaySpent = remember(diaryVer, expVer, plan.dayKey) {
         DailyDisciplineStore.todayExpenseTotalVnd(ctx, plan.dayKey)
     }
     val keptToday = prog.dailyBudgetLimitVnd - todaySpent
@@ -115,6 +116,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     var showSleepInfo by remember { mutableStateOf(false) }
     var showEventSheet by remember { mutableStateOf(false) }
     var showGoalsDialog by remember { mutableStateOf(false) }
+    var showExpenseDialog by remember { mutableStateOf(false) }
     var showTitlesDialog by remember { mutableStateOf(false) }
     var showAlertBanner by remember(prog.lastAlertHeadline) { mutableStateOf(prog.lastAlertHeadline.isNotBlank()) }
     var undoState by remember { mutableStateOf<Pair<DisciplineTask, Int>?>(null) }
@@ -330,12 +332,20 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                                             }
                                         }
                                         Button(
-                                            onClick = { showGoalsDialog = true },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                            onClick = { showExpenseDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                             modifier = Modifier.height(40.dp)
                                         ) {
-                                            Text("🎯 3 Quỹ", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                            Text("💸 Chi", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                        Button(
+                                            onClick = { showGoalsDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(40.dp)
+                                        ) {
+                                            Text("🎯 Quỹ", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
@@ -657,6 +667,9 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     }
 
     // ---- Dialog: 🎯 3 Quỹ Mục Tiêu & Hạn Mức Chi Tiêu Ngày ----
+    if (showExpenseDialog) {
+        PersonalExpenseDialog(onDismiss = { showExpenseDialog = false })
+    }
     if (showGoalsDialog) {
         MinhGoalsAndBudgetDialog(
             prog = prog,
@@ -808,7 +821,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
 
     // ---- Dialog: Bảng Vinh Danh, Sức Khỏe & Xuất Báo Cáo gửi AI ----
     if (showSummary) {
-        val rep = remember(plan, showSummary, diaryVer) { DailyDisciplineStore.evaluateDay(ctx, plan) }
+        val rep = remember(plan, showSummary, diaryVer, expVer) { DailyDisciplineStore.evaluateDay(ctx, plan) }
         var refl by remember(plan) { mutableStateOf(plan.reflection) }
         var exportMsg by remember { mutableStateOf<String?>(null) }
 

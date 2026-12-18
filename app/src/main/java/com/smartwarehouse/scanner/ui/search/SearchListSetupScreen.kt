@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -208,6 +208,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
                         IconButton(onClick = { showDiscipline = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.CheckCircle, featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_EXPENSE)) {
+                        IconButton(onClick = { showExpense = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.TableChart, featCfg.labelOf(AppFeatureSettingsStore.F_EXPENSE)) }
                     }
                         if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
                         IconButton(onClick = { showDiary = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.AutoStories, featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)) }
@@ -329,6 +332,17 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                             Column(Modifier.weight(1f)) {
                                 Text(featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF004D40))
                                 Text("Lịch khoa học theo ca, ký checklist, vinh danh & xuất báo cáo", fontSize = 12.sp, color = Color(0xFF00695C))
+                            }
+                        }
+                    }
+                }
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_EXPENSE)) {
+                    Card(onClick = { showExpense = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.TableChart, null, tint = Color(0xFF1B5E20), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_EXPENSE), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF1B5E20))
+                                Text("Ghi nhanh +/- kèm định vị ngắn & xuất Excel 8 sheet theo tuần", fontSize = 12.sp, color = Color(0xFF2E7D32))
                             }
                         }
                     }
@@ -575,6 +589,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     }
     if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
     if (showDiscipline) { DailyDisciplineDialog(onDismiss = { showDiscipline = false }) }
+    if (showExpense) { PersonalExpenseDialog(onDismiss = { showExpense = false }) }
     if (showDiary) { DailyDiaryDialog(onDismiss = { showDiary = false }) }
     if (showSalary) { SalaryMainDialog(onDismiss = { showSalary = false }) }
     if (showFeatureSettings) { AppFeatureSettingsDialog(onDismiss = { showFeatureSettings = false }) }
