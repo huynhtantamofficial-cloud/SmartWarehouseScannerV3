@@ -503,19 +503,63 @@ private fun DiaryCaptureAndEditDialog(
         return
     }
 
-    Dialog(onDismissRequest = { if (!saving) { cleanupTemps(); onDismiss() } }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(onDismissRequest = { if (!saving) { cleanupTemps(); onDismiss() } }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                // Top Bar
+                val canSave = !saving && (tempPhotos.isNotEmpty() || issueNote.isNotBlank() || parsedMag > 0L)
+                fun triggerSave() {
+                    if (!canSave) return
+                    saving = true
+                    scope.launch(Dispatchers.IO) {
+                        val entry = DailyDiaryStore.commitNewEntry(
+                            ctx = ctx,
+                            tempPhotoPaths = tempPhotos.toList(),
+                            mainLine = mainLine,
+                            runningTotalLine = runningTotalLine,
+                            dateTimeLine = dtLine,
+                            addressLine = addrLine,
+                            xFrac = xFrac,
+                            yFrac = yFrac,
+                            sizeScale = sizeScale,
+                            fontIdx = fontIdx,
+                            textColorArgb = activeAndroidColor,
+                            withDarkBg = withDarkBg,
+                            stampAllPhotos = stampAllPhotos,
+                            selectedPhotoIndex = selectedIdx,
+                            address = if (includeAddress) addressText else "",
+                            issueNote = issueNote,
+                            expenseAmount = parsedMag,
+                            isIncome = isIncome,
+                            createdAtMs = createdMs
+                        )
+                        withContext(Dispatchers.Main) {
+                            saving = false
+                            tempPhotos.clear()
+                            onSaved(entry)
+                        }
+                    }
+                }
+
+                // Top Bar (có sẵn nút Lưu màu xanh lá luôn dễ bấm)
                 Row(
                     Modifier.fillMaxWidth().background(Color(0xFF4A148C)).padding(horizontal = 8.dp, vertical = 6.dp),
                     Arrangement.SpaceBetween,
                     Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Chỉnh sửa & Lồng chữ trước khi lưu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Thư mục: $todayKey • Kéo chữ ngay trong khung ảnh", color = Color(0xFFE1BEE7), fontSize = 10.5.sp)
+                        Text("Chỉnh sửa & Lồng chữ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text("Thư mục: $todayKey • Kéo chữ trong ảnh", color = Color(0xFFE1BEE7), fontSize = 10.5.sp)
                     }
+                    Button(
+                        enabled = canSave,
+                        onClick = { triggerSave() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Text(if (saving) "Đang lưu..." else "✓ Lưu", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                    }
+                    Spacer(Modifier.width(4.dp))
                     IconButton(onClick = { if (!saving) { cleanupTemps(); onDismiss() } }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, "Hủy", tint = Color.White)
                     }
@@ -844,41 +888,11 @@ private fun DiaryCaptureAndEditDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Button(
-                        enabled = !saving && (tempPhotos.isNotEmpty() || issueNote.isNotBlank() || parsedMag > 0L),
-                        onClick = {
-                            saving = true
-                            scope.launch(Dispatchers.IO) {
-                                val entry = DailyDiaryStore.commitNewEntry(
-                                    ctx = ctx,
-                                    tempPhotoPaths = tempPhotos.toList(),
-                                    mainLine = mainLine,
-                                    runningTotalLine = runningTotalLine,
-                                    dateTimeLine = dtLine,
-                                    addressLine = addrLine,
-                                    xFrac = xFrac,
-                                    yFrac = yFrac,
-                                    sizeScale = sizeScale,
-                                    fontIdx = fontIdx,
-                                    textColorArgb = activeAndroidColor,
-                                    withDarkBg = withDarkBg,
-                                    stampAllPhotos = stampAllPhotos,
-                                    selectedPhotoIndex = selectedIdx,
-                                    address = if (includeAddress) addressText else "",
-                                    issueNote = issueNote,
-                                    expenseAmount = parsedMag,
-                                    isIncome = isIncome,
-                                    createdAtMs = createdMs
-                                )
-                                withContext(Dispatchers.Main) {
-                                    saving = false
-                                    tempPhotos.clear()
-                                    onSaved(entry)
-                                }
-                            }
-                        },
+                        enabled = canSave,
+                        onClick = { triggerSave() },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A148C)),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).height(44.dp)
+                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp).height(44.dp)
                     ) {
                         if (saving) {
                             CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
