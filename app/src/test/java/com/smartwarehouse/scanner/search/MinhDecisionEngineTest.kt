@@ -1,0 +1,123 @@
+package com.smartwarehouse.scanner.search
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.Random
+
+class MinhDecisionEngineTest {
+
+    @Test
+    fun verify100MarvelLevelsAndTitles() {
+        assertEquals(100, MinhDecisionEngine.MARVEL_100_TITLES.size)
+        val uniqueTitles = MinhDecisionEngine.MARVEL_100_TITLES.map { it.title }.toSet()
+        assertEquals(100, uniqueTitles.size)
+
+        // Level 1 starts at 0 XP (Ant-Man), Level 100 is Iron Man
+        val lv1 = MinhDecisionEngine.resolveLevel(0)
+        assertEquals(1, lv1.level)
+        assertEquals(MarvelHeroTier.ANT_MAN, lv1.hero)
+
+        val lv100 = MinhDecisionEngine.resolveLevel(999_999)
+        assertEquals(100, lv100.level)
+        assertEquals(MarvelHeroTier.IRON_MAN, lv100.hero)
+        assertEquals(1f, lv100.progressFraction, 0.001f)
+
+        // Monotonic XP thresholds
+        for (i in 1 until MinhDecisionEngine.MARVEL_100_TITLES.size) {
+            assertTrue(
+                MinhDecisionEngine.MARVEL_100_TITLES[i].requiredTotalXp >
+                    MinhDecisionEngine.MARVEL_100_TITLES[i - 1].requiredTotalXp
+            )
+        }
+    }
+
+    @Test
+    fun verifyZipKeyMatchingForHeroesAndLevels() {
+        assertEquals("antman", MarvelHeroTier.matchZipKey("folder/Ant-Man.jpg"))
+        assertEquals("ironman", MarvelHeroTier.matchZipKey("Tony_Stark.png"))
+        assertEquals("cap", MarvelHeroTier.matchZipKey("cap.webp"))
+        assertEquals("lv1", MarvelHeroTier.matchZipKey("lv1.jpg"))
+        assertEquals("lv100", MarvelHeroTier.matchZipKey("level_100.png"))
+        assertEquals("lv42", MarvelHeroTier.matchZipKey("42.jpg"))
+        assertNull(MarvelHeroTier.matchZipKey("random_photo.jpg"))
+    }
+
+    @Test
+    fun verifyFactoryScheduleMatchesRealPunchCardTimes() {
+        val normalTasks = MinhDecisionEngine.buildFactoryTasks(FactoryShiftConfig(hasOvertime = false))
+        assertTrue(normalTasks.any { it.timeLabel.startsWith("05:30") })
+        assertTrue(normalTasks.any { it.timeLabel.contains("07:00 - 07:30") })
+        assertTrue(normalTasks.any { it.timeLabel.contains("11:00 - 12:00") })
+        assertTrue(normalTasks.any { it.timeLabel.contains("17:30") })
+
+        val otTasks = MinhDecisionEngine.buildFactoryTasks(FactoryShiftConfig(hasOvertime = true, overtimeEndHour = 20, overtimeEndMin = 0))
+        assertTrue(otTasks.any { it.title.contains("30p tính giờ công") })
+        assertTrue(otTasks.any { it.timeLabel.contains("18:00 - 20:00") })
+    }
+
+    @Test
+    fun verifyXpFloorAndVibraniumShield() {
+        val lv2Floor = MinhDecisionEngine.MARVEL_100_TITLES[1].requiredTotalXp // 100
+        // At lv2Floor + 10, a -40 alcohol penalty must stop at lv2Floor (never demote to Lv.1)
+        val (afterPenalty, delta) = MinhDecisionEngine.applyXpWithFloor(lv2Floor + 10, MinhDecisionEngine.PENALTY_ALCOHOL, useShield = false)
+        assertEquals(lv2Floor, afterPenalty)
+        assertEquals(-10, delta)
+
+        // With Vibranium Shield active, 0 XP lost
+        val (afterShield, shieldDelta) = MinhDecisionEngine.applyXpWithFloor(lv2Floor + 10, MinhDecisionEngine.PENALTY_ALCOHOL, useShield = true)
+        assertEquals(lv2Floor + 10, afterShield)
+        assertEquals(0, shieldDelta)
+    }
+
+    @Test
+    fun simulate100RandomDaysOfAnhMinhFactoryWorker() {
+        val rnd = Random(20261218L)
+        var xp = 0
+        var savedFromTemptations = 0L
+        val allEvents = MinhEvent.values()
+
+        for (day in 1..100) {
+            val isOt = rnd.nextBoolean()
+            var tasks = MinhDecisionEngine.buildFactoryTasks(FactoryShiftConfig(hasOvertime = isOt))
+            val state = MinhState(
+                nowMinutes = 6 * 60 + rnd.nextInt(16 * 60),
+                shiftStartMinutes = 7 * 60 + 30,
+                shiftEndMinutes = if (isOt) 20 * 60 else 17 * 60 + 30,
+                hasOvertime = isOt,
+                spentTodayVnd = (20_000L + rnd.nextInt(100) * 1_000L),
+                dailyBudgetLimitVnd = 80_000L,
+                dirtyRoomDays = rnd.nextInt(4),
+                useMarvelTheme = true
+            )
+
+            // Trigger 2 random disruptions per day
+            repeat(2) {
+                val ev = allEvents[rnd.nextInt(allEvents.size)]
+                val res = MinhDecisionEngine.evaluateEvent(state, ev, tasks)
+                assertTrue("Headline should not be blank for $ev", res.headline.isNotBlank())
+                assertTrue("Best step should not be blank for $ev", res.bestNextStep.isNotBlank())
+                if (res.updatedTasks != null) {
+                    tasks = res.updatedTasks
+                }
+                val (nx, _) = MinhDecisionEngine.applyXpWithFloor(xp, res.xpDelta)
+                xp = nx
+                savedFromTemptations += res.savedMoneyBonusVnd
+            }
+
+            // Complete ~75% of tasks
+            tasks.forEach { t ->
+                if (rnd.nextInt(100) < 75) {
+                    xp += MinhDecisionEngine.xpForTask(t)
+                }
+            }
+
+            val (bestTitle, bestReason) = MinhDecisionEngine.computeBestStepNow(state.nowMinutes, tasks, state)
+            assertTrue(bestTitle.isNotBlank())
+            assertTrue(bestReason.isNotBlank())
+        }
+
+        val finalRank = MinhDecisionEngine.resolveLevel(xp)
+        assertTrue("After 100 disciplined days Anh Minh should level up well past Lv.10", finalRank.level >= 15)
+        assertTrue("Should accumulate saved money from resisted temptations", savedFromTemptations > 0L)
+    }
+}

@@ -3,10 +3,14 @@ package com.smartwarehouse.scanner.ui.search
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.BitmapFactory
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -14,7 +18,11 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -24,8 +32,57 @@ import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.smartwarehouse.scanner.search.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Calendar
+
+private fun loadSmallAvatarBmp(path: String?): ImageBitmap? {
+    if (path.isNullOrBlank()) return null
+    return runCatching {
+        val f = File(path)
+        if (!f.exists() || f.length() <= 0L) return null
+        BitmapFactory.decodeFile(path)?.asImageBitmap()
+    }.getOrNull()
+}
+
+@Composable
+private fun MarvelHeroAvatar(
+    avatarPath: String?,
+    hero: MarvelHeroTier,
+    sizeDp: Dp = 50.dp,
+    onClick: (() -> Unit)? = null
+) {
+    val bmp = remember(avatarPath) { loadSmallAvatarBmp(avatarPath) }
+    val heroColor = Color(hero.colorHex)
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(CircleShape)
+            .background(heroColor)
+            .border(2.dp, Color(0xFFFFD54F), CircleShape)
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = hero.heroName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Text(
+                hero.shortCode,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = (sizeDp.value * 0.34f).sp
+            )
+        }
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,13 +90,33 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val storeVer by DailyDisciplineStore.version.collectAsState()
+    val progVer by MinhProgressStore.version.collectAsState()
+    val diaryVer by DailyDiaryStore.version.collectAsState()
+
     var plan by remember(storeVer) { mutableStateOf(DailyDisciplineStore.getOrCreateToday(ctx)) }
+    val prog = remember(progVer) { MinhProgressStore.load(ctx) }
+    val rankStatus = remember(prog.totalXp, prog.useMarvelTheme) {
+        MinhDecisionEngine.resolveLevel(prog.totalXp, prog.useMarvelTheme)
+    }
+    val todaySpent = remember(diaryVer, plan.dayKey) {
+        DailyDisciplineStore.todayExpenseTotalVnd(ctx, plan.dayKey)
+    }
+    val keptToday = prog.dailyBudgetLimitVnd - todaySpent
+    val curAvatarPath = remember(progVer, rankStatus.level, rankStatus.hero.key) {
+        MinhProgressStore.resolveAvatarPath(ctx, rankStatus.level, rankStatus.hero.key)
+    }
+    val weekKey = remember { MinhProgressStore.currentWeekKey() }
+    val shieldReady = prog.isShieldAvailable(weekKey)
 
     var showCustomShift by remember { mutableStateOf(false) }
     var showAddTask by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<DisciplineTask?>(null) }
     var showSummary by remember { mutableStateOf(false) }
     var showSleepInfo by remember { mutableStateOf(false) }
+    var showEventSheet by remember { mutableStateOf(false) }
+    var showGoalsDialog by remember { mutableStateOf(false) }
+    var showTitlesDialog by remember { mutableStateOf(false) }
+    var showAlertBanner by remember(prog.lastAlertHeadline) { mutableStateOf(prog.lastAlertHeadline.isNotBlank()) }
     var undoState by remember { mutableStateOf<Pair<DisciplineTask, Int>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -48,6 +125,25 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
             delay(3500)
             undoState = null
         }
+    }
+
+    fun currentMinhState(): MinhState {
+        val cal = Calendar.getInstance()
+        val nowM = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val firstWork = plan.tasks.firstOrNull { it.category == DisciplineCategory.WORK }
+        val startM = firstWork?.let { MinhDecisionEngine.parseFirstMinutes(it.timeLabel) } ?: (7 * 60 + 30)
+        return MinhState(
+            nowMinutes = nowM,
+            shiftStartMinutes = startM,
+            shiftEndMinutes = (startM + 10 * 60) % 1440,
+            isNightShift = plan.shiftName.contains("Đêm", ignoreCase = true),
+            hasOvertime = plan.shiftName.contains("TC", ignoreCase = true) || plan.shiftName.contains("12h", ignoreCase = true),
+            spentTodayVnd = todaySpent,
+            dailyBudgetLimitVnd = prog.dailyBudgetLimitVnd,
+            dirtyRoomDays = prog.dirtyRoomDays,
+            sleepHoursTarget = plan.sleepHoursTarget,
+            useMarvelTheme = prog.useMarvelTheme
+        )
     }
 
     fun updatePlan(next: DisciplineDayPlan) {
@@ -66,21 +162,46 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
 
     fun toggleSignTask(task: DisciplineTask) {
         val nowLbl = ship32Fmt(System.currentTimeMillis(), "HH:mm")
+        val nextDone = !task.isDone
         val nextTasks = plan.tasks.map {
             if (it.id == task.id) {
-                val nextDone = !it.isDone
                 it.copy(
                     isDone = nextDone,
                     signedAtLabel = if (nextDone) nowLbl else ""
                 )
             } else it
         }
-        updatePlan(plan.copy(tasks = nextTasks))
+        val nextPlan = plan.copy(tasks = nextTasks)
+        updatePlan(nextPlan)
+        if (nextDone) {
+            val doneNow = nextTasks.count { it.isDone }
+            MinhProgressStore.recordTaskSigned(ctx, plan.dayKey, task, doneNow, nextTasks.size)
+        }
+    }
+
+    fun triggerEvent(ev: MinhEvent, useShield: Boolean = false) {
+        val st = currentMinhState()
+        val res = MinhDecisionEngine.evaluateEvent(st, ev, plan.tasks)
+        if (res.updatedTasks != null || res.newSleepTarget != null) {
+            updatePlan(
+                plan.copy(
+                    tasks = res.updatedTasks ?: plan.tasks,
+                    sleepHoursTarget = res.newSleepTarget ?: plan.sleepHoursTarget
+                )
+            )
+        }
+        MinhProgressStore.applyDecisionResult(ctx, plan.dayKey, ev, res, useShieldIfAvailable = useShield)
+        showAlertBanner = true
+        showEventSheet = false
     }
 
     val doneCount = plan.tasks.count { it.isDone }
     val totalCount = plan.tasks.size
     val pct = if (totalCount == 0) 0 else (doneCount * 100) / totalCount
+    val bestNowPair = remember(plan.tasks, todaySpent, prog.dailyBudgetLimitVnd) {
+        MinhDecisionEngine.computeBestStepNow(currentMinhState().nowMinutes, plan.tasks, currentMinhState())
+    }
+    val heroAccent = Color(rankStatus.hero.colorHex)
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -88,194 +209,368 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                 Column(Modifier.fillMaxSize()) {
                     // Header
                     Row(
-                        Modifier.fillMaxWidth().background(Color(0xFF004D40)).padding(horizontal = 10.dp, vertical = 7.dp),
+                        Modifier.fillMaxWidth().background(heroAccent).padding(horizontal = 10.dp, vertical = 7.dp),
                         Arrangement.SpaceBetween,
                         Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
-                            Text("Kỷ Luật & Lịch Trình Khoa Học", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${plan.dayKey} • ${plan.shiftName}", color = Color(0xFFB2DFDB), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                if (prog.useMarvelTheme) "Kỷ Luật • Đá Thời Gian 24h" else "Kỷ Luật & Lịch Trình Khoa Học",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text("${plan.dayKey} • ${plan.shiftName}", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { showSleepInfo = true }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { showSleepInfo = true }, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.Info, "Giải thích chu kỳ ngủ", tint = Color(0xFFFFD54F))
                         }
                         Spacer(Modifier.width(2.dp))
                         Button(
                             onClick = { showSummary = true },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F), contentColor = Color.Black),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(32.dp)
+                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                            modifier = Modifier.height(30.dp)
                         ) {
-                            Icon(Icons.Default.EmojiEvents, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("Tổng kết", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                            Icon(Icons.Default.EmojiEvents, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Tổng kết", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
                         }
-                        Spacer(Modifier.width(4.dp))
-                        IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                        Spacer(Modifier.width(2.dp))
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
                             Icon(Icons.Default.Close, "Đóng", tint = Color.White)
                         }
                     }
 
-                    Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        // Dải chọn Ca làm nhanh + Tự nhập giờ
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FilledTonalButton(
-                                onClick = { showCustomShift = true },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(32.dp)
+                    // Main scrollable body (LazyColumn so top cards + checklist scroll smoothly together)
+                    LazyColumn(
+                        Modifier.fillMaxSize().padding(horizontal = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(7.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 72.dp)
+                    ) {
+                        // 1. Thẻ Rank Marvel 100 Cấp + Avatar + Tiền tiết kiệm sống
+                        item(key = "hero_rank_card") {
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = heroAccent.copy(alpha = 0.10f)),
+                                border = BorderStroke(1.dp, heroAccent.copy(alpha = 0.45f)),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Schedule, null, Modifier.size(15.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Tự nhập giờ", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-                            DailyDisciplineStore.presetNames().forEach { preset ->
-                                FilterChip(
-                                    selected = plan.shiftName == preset,
-                                    onClick = {
-                                        val fresh = DailyDisciplineStore.generatePresetPlan(preset)
-                                        updatePlan(fresh.copy(reflection = plan.reflection))
-                                        notice = "Đã sinh lịch khoa học cho: $preset"
-                                    },
-                                    label = { Text(preset, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
-                                )
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        MarvelHeroAvatar(
+                                            avatarPath = curAvatarPath,
+                                            hero = rankStatus.hero,
+                                            sizeDp = 52.dp,
+                                            onClick = { showTitlesDialog = true }
+                                        )
+                                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                                Text(
+                                                    "Lv.${rankStatus.level}/100 • ${rankStatus.title}",
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontSize = 13.sp,
+                                                    color = heroAccent,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Text(
+                                                    "Đổi ảnh ▸",
+                                                    fontSize = 10.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color(0xFF1565C0),
+                                                    modifier = Modifier.clickable { showTitlesDialog = true }.padding(start = 4.dp)
+                                                )
+                                            }
+                                            Text(
+                                                "${if (prog.useMarvelTheme) rankStatus.hero.heroName else rankStatus.hero.plainTierName} • ${prog.totalXp} XP • 🔥 ${prog.streakDays} ngày" +
+                                                    if (shieldReady) " • 🛡️ Khiên sẵn" else "",
+                                                fontSize = 10.5.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            LinearProgressIndicator(
+                                                progress = { rankStatus.progressFraction },
+                                                color = heroAccent,
+                                                trackColor = heroAccent.copy(alpha = 0.2f),
+                                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
+                                            )
+                                        }
+                                    }
+
+                                    // Dòng Tiền tiết kiệm sống + Nút mở 3 Quỹ mục tiêu
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = if (keptToday >= 0L) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                                            border = BorderStroke(0.8.dp, if (keptToday >= 0L) Color(0xFF43A047) else Color(0xFFE53935)),
+                                            modifier = Modifier.weight(1f).clickable { showGoalsDialog = true }
+                                        ) {
+                                            Column(Modifier.padding(horizontal = 8.dp, vertical = 5.dp)) {
+                                                Text(
+                                                    if (keptToday >= 0L) "💰 Giữ hôm nay: ${MinhDecisionEngine.formatSignedVnd(keptToday)}"
+                                                    else "🚨 Vượt hạn mức: ${MinhDecisionEngine.formatSignedVnd(keptToday)}",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = if (keptToday >= 0L) Color(0xFF1B5E20) else Color(0xFFB71C1C),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    "Hạn mức ${MinhDecisionEngine.formatVnd(prog.dailyBudgetLimitVnd)} • Né chi bừa: ${MinhDecisionEngine.formatVnd(prog.temptationSavedTotalVnd)}",
+                                                    fontSize = 10.sp,
+                                                    color = Color.DarkGray,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Button(
+                                            onClick = { showGoalsDialog = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(40.dp)
+                                        ) {
+                                            Text("🎯 3 Quỹ", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
                             }
                         }
 
-                        // Thẻ tiến độ kỷ luật hôm nay
-                        Card(
-                            shape = RoundedCornerShape(10.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)),
-                            border = BorderStroke(1.dp, Color(0xFF00897B)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                    Text("Tiến độ: $doneCount/$totalCount việc ($pct%)", fontWeight = FontWeight.ExtraBold, fontSize = 13.5.sp, color = Color(0xFF004D40))
-                                    FilledTonalButton(
-                                        onClick = { showAddTask = true },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(30.dp)
-                                    ) {
-                                        Icon(Icons.Default.Add, null, Modifier.size(15.dp))
-                                        Spacer(Modifier.width(3.dp))
-                                        Text("Thêm việc", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        // 2. Thẻ Doctor Strange "Đá Thời Gian" — Bước tốt nhất bây giờ + Nút Có biến!
+                        item(key = "time_stone_card") {
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFF004D40)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text(
+                                            if (prog.useMarvelTheme) "💎 Đá Thời Gian — Bước tốt nhất bây giờ" else "🎯 Bước ưu tiên ngay lúc này",
+                                            color = Color(0xFF80CBC4),
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Button(
+                                            onClick = { showEventSheet = true },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF6F00), contentColor = Color.White),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) {
+                                            Text("⚡ Có biến!", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    }
+                                    Text(bestNowPair.first, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(bestNowPair.second, color = Color(0xFFE0F2F1), fontSize = 11.sp)
+                                }
+                            }
+                        }
+
+                        // 3. Cảnh báo tức thời (Loki / Hulk / Thanos) + Nút Nước Cứu Ván Friday (+50% XP)
+                        if (showAlertBanner && prog.lastAlertHeadline.isNotBlank()) {
+                            item(key = "marvel_alert") {
+                                val bg = if (prog.lastAlertPositive) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                                val bd = if (prog.lastAlertPositive) Color(0xFF2E7D32) else Color(0xFFC62828)
+                                Card(
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(containerColor = bg),
+                                    border = BorderStroke(1.dp, bd),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                            Text(prog.lastAlertHeadline, fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, color = bd, modifier = Modifier.weight(1f))
+                                            IconButton(onClick = { showAlertBanner = false }, modifier = Modifier.size(24.dp)) {
+                                                Icon(Icons.Default.Close, "Ẩn", modifier = Modifier.size(16.dp), tint = bd)
+                                            }
+                                        }
+                                        Text(prog.lastAlertBody, fontSize = 11.5.sp, color = Color.DarkGray)
+                                        if (prog.pendingRescueXp > 0) {
+                                            Button(
+                                                onClick = {
+                                                    MinhProgressStore.claimFridayRescue(ctx, plan.dayKey)
+                                                    notice = "Đã gỡ ván thành công! Cộng lại +${prog.pendingRescueXp} XP."
+                                                },
+                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                                modifier = Modifier.fillMaxWidth().height(34.dp)
+                                            ) {
+                                                Text("🤖 Cứu ván Friday (+${prog.pendingRescueXp} XP): ${prog.pendingRescueDesc}", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            }
+                                        }
                                     }
                                 }
-                                LinearProgressIndicator(
-                                    progress = { if (totalCount == 0) 0f else doneCount.toFloat() / totalCount.toFloat() },
-                                    color = Color(0xFF00695C),
-                                    trackColor = Color(0xFFB2DFDB),
-                                    modifier = Modifier.fillMaxWidth().height(7.dp)
-                                )
-                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                    Text("Vuốt trái/phải để xóa • Chạm để sửa", fontSize = 10.5.sp, color = Color(0xFF00695C), modifier = Modifier.weight(1f))
-                                    Text(
-                                        "💡 Chu kỳ ngủ 5×90p là gì?",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF1565C0),
-                                        modifier = Modifier.clickable { showSleepInfo = true }.padding(vertical = 2.dp)
+                            }
+                        }
+
+                        // 4. Dải chọn Ca làm thực tế + Tự nhập giờ
+                        item(key = "shift_presets") {
+                            Row(
+                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { showCustomShift = true },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Schedule, null, Modifier.size(15.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Tự nhập giờ", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                                DailyDisciplineStore.presetNames().forEach { preset ->
+                                    FilterChip(
+                                        selected = plan.shiftName == preset,
+                                        onClick = {
+                                            val fresh = DailyDisciplineStore.generatePresetPlan(preset)
+                                            updatePlan(fresh.copy(reflection = plan.reflection))
+                                            notice = "Đã sinh lịch chuẩn xưởng cho: $preset"
+                                        },
+                                        label = { Text(preset, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                                     )
                                 }
                             }
                         }
 
-                        notice?.let { Text(it, color = Color(0xFF1565C0), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold) }
-
-                        // Danh sách Checklist (Vuốt trái/phải xóa ngay không hỏi xác nhận)
-                        LazyColumn(
-                            Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
-                            contentPadding = PaddingValues(bottom = 64.dp)
-                        ) {
-                            items(plan.tasks, key = { it.id }) { task ->
-                                val dismissState = rememberSwipeToDismissBoxState(
-                                    confirmValueChange = { valTarget ->
-                                        if (valTarget == SwipeToDismissBoxValue.StartToEnd || valTarget == SwipeToDismissBoxValue.EndToStart) {
-                                            deleteTaskImmediately(task)
-                                            true
-                                        } else false
-                                    }
-                                )
-                                SwipeToDismissBox(
-                                    state = dismissState,
-                                    backgroundContent = {
-                                        Box(
-                                            Modifier.fillMaxSize().background(Color(0xFFD32F2F), RoundedCornerShape(10.dp)).padding(horizontal = 16.dp),
-                                            contentAlignment = Alignment.CenterEnd
+                        // 5. Thanh tiến độ ngày + Thêm việc + Chu kỳ ngủ
+                        item(key = "progress_bar") {
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)),
+                                border = BorderStroke(0.8.dp, Color(0xFF00897B)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text("Checklist hôm nay: $doneCount/$totalCount ($pct%)", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = Color(0xFF004D40))
+                                        FilledTonalButton(
+                                            onClick = { showAddTask = true },
+                                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(28.dp)
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                Icon(Icons.Default.Delete, null, tint = Color.White)
-                                                Text("Xóa ngay", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                            }
-                                        }
-                                    },
-                                    content = {
-                                        val catColor = Color(task.category.colorHex)
-                                        Card(
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = if (task.isDone) Color(0xFFE8F5E9) else MaterialTheme.colorScheme.surfaceVariant
-                                            ),
-                                            border = BorderStroke(0.8.dp, if (task.isDone) Color(0xFF66BB6A) else catColor.copy(alpha = 0.35f)),
-                                            modifier = Modifier.fillMaxWidth().clickable { editingTask = task }
-                                        ) {
-                                            Row(
-                                                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Checkbox(
-                                                    checked = task.isDone,
-                                                    onCheckedChange = { toggleSignTask(task) }
-                                                )
-                                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                                        Surface(shape = RoundedCornerShape(4.dp), color = catColor.copy(alpha = 0.16f)) {
-                                                            Text(
-                                                                task.timeLabel,
-                                                                color = catColor,
-                                                                fontSize = 10.5.sp,
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                            )
-                                                        }
-                                                        Text(task.category.label, fontSize = 10.sp, color = catColor, fontWeight = FontWeight.SemiBold)
-                                                        if (task.isDone && task.signedAtLabel.isNotBlank()) {
-                                                            Text("✓ Ký ${task.signedAtLabel}", fontSize = 10.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
-                                                        }
-                                                    }
-                                                    Text(
-                                                        task.title,
-                                                        fontSize = 13.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        textDecoration = if (task.isDone) TextDecoration.LineThrough else TextDecoration.None,
-                                                        color = if (task.isDone) Color.Gray else MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                    if (task.actualNote.isNotBlank()) {
-                                                        Text("Thực tế: ${task.actualNote}", fontSize = 11.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Medium)
-                                                    }
-                                                }
-                                                IconButton(onClick = { editingTask = task }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.Edit, "Sửa", modifier = Modifier.size(16.dp))
-                                                }
-                                                IconButton(onClick = { deleteTaskImmediately(task) }, modifier = Modifier.size(28.dp)) {
-                                                    Icon(Icons.Default.DeleteOutline, "Xóa ngay", tint = Color(0xFFE53935), modifier = Modifier.size(18.dp))
-                                                }
-                                            }
+                                            Icon(Icons.Default.Add, null, Modifier.size(14.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("Thêm việc", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
-                                )
+                                    LinearProgressIndicator(
+                                        progress = { if (totalCount == 0) 0f else doneCount.toFloat() / totalCount.toFloat() },
+                                        color = Color(0xFF00695C),
+                                        trackColor = Color(0xFFB2DFDB),
+                                        modifier = Modifier.fillMaxWidth().height(6.dp)
+                                    )
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text("Vuốt trái/phải xóa nhanh • Chạm để sửa", fontSize = 10.sp, color = Color(0xFF00695C), modifier = Modifier.weight(1f))
+                                        Text(
+                                            "💡 Chu kỳ ngủ 5×90p?",
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF1565C0),
+                                            modifier = Modifier.clickable { showSleepInfo = true }
+                                        )
+                                    }
+                                }
                             }
+                        }
+
+                        notice?.let { msg ->
+                            item(key = "notice_msg") {
+                                Text(msg, color = Color(0xFF1565C0), fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        // 6. Danh sách Checklist (Vuốt xóa 1 chạm + Ký nhận XP)
+                        items(plan.tasks, key = { it.id }) { task ->
+                            val dismissState = rememberSwipeToDismissBoxState(
+                                confirmValueChange = { valTarget ->
+                                    if (valTarget == SwipeToDismissBoxValue.StartToEnd || valTarget == SwipeToDismissBoxValue.EndToStart) {
+                                        deleteTaskImmediately(task)
+                                        true
+                                    } else false
+                                }
+                            )
+                            SwipeToDismissBox(
+                                state = dismissState,
+                                backgroundContent = {
+                                    Box(
+                                        Modifier.fillMaxSize().background(Color(0xFFD32F2F), RoundedCornerShape(10.dp)).padding(horizontal = 16.dp),
+                                        contentAlignment = Alignment.CenterEnd
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.Delete, null, tint = Color.White)
+                                            Text("Xóa ngay", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                        }
+                                    }
+                                },
+                                content = {
+                                    val catColor = Color(task.category.colorHex)
+                                    val xpVal = MinhDecisionEngine.xpForTask(task)
+                                    Card(
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = if (task.isDone) Color(0xFFE8F5E9) else MaterialTheme.colorScheme.surfaceVariant
+                                        ),
+                                        border = BorderStroke(0.8.dp, if (task.isDone) Color(0xFF66BB6A) else catColor.copy(alpha = 0.35f)),
+                                        modifier = Modifier.fillMaxWidth().clickable { editingTask = task }
+                                    ) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Checkbox(
+                                                checked = task.isDone,
+                                                onCheckedChange = { toggleSignTask(task) }
+                                            )
+                                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    Surface(shape = RoundedCornerShape(4.dp), color = catColor.copy(alpha = 0.16f)) {
+                                                        Text(
+                                                            task.timeLabel,
+                                                            color = catColor,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                    Text("+$xpVal XP", fontSize = 10.sp, color = Color(0xFFE65100), fontWeight = FontWeight.Bold)
+                                                    if (task.isDone && task.signedAtLabel.isNotBlank()) {
+                                                        Text("✓ Ký ${task.signedAtLabel}", fontSize = 10.sp, color = Color(0xFF2E7D32), fontWeight = FontWeight.Bold)
+                                                    }
+                                                }
+                                                Text(
+                                                    task.title,
+                                                    fontSize = 12.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textDecoration = if (task.isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                                    color = if (task.isDone) Color.Gray else MaterialTheme.colorScheme.onSurface
+                                                )
+                                                if (task.actualNote.isNotBlank()) {
+                                                    Text("Thực tế: ${task.actualNote}", fontSize = 11.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Medium)
+                                                }
+                                            }
+                                            IconButton(onClick = { editingTask = task }, modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Default.Edit, "Sửa", modifier = Modifier.size(16.dp))
+                                            }
+                                            IconButton(onClick = { deleteTaskImmediately(task) }, modifier = Modifier.size(26.dp)) {
+                                                Icon(Icons.Default.DeleteOutline, "Xóa ngay", tint = Color(0xFFE53935), modifier = Modifier.size(17.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            )
                         }
                     }
                 }
 
-                // Thanh Hoàn tác 3.5 giây ở đáy (không hỏi xác nhận khi xóa)
+                // Thanh Hoàn tác 3.5 giây ở đáy
                 undoState?.let { (removedTask, oldIdx) ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -304,39 +599,120 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         }
     }
 
-    // Hộp thoại Tự nhập giờ vào/ra ca bất kỳ
+    // ---- Dialog: ⚡ Có biến! (Doctor Strange Time Stone) ----
+    if (showEventSheet) {
+        var useShield by remember { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { showEventSheet = false },
+            title = {
+                Column {
+                    Text(if (prog.useMarvelTheme) "💎 Đá Thời Gian — Báo biến cố 24h" else "⚡ Báo biến cố thực tế", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF004D40))
+                    Text("Chọn đúng tình huống đang gặp — app tự chọn 1 nhánh thắng tốt nhất", fontSize = 11.5.sp, color = Color.Gray)
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (shieldReady) {
+                        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)), modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(checked = useShield, onCheckedChange = { useShield = it })
+                                Text("🛡️ Bật Khiên Vibranium (1 lần/tuần — miễn trừ điểm khi ốm/kiệt sức)", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0D47A1))
+                            }
+                        }
+                    }
+                    MinhEvent.values().filter { it != MinhEvent.FRIDAY_RESCUE_DONE }.forEach { ev ->
+                        val cardBg = when {
+                            ev == MinhEvent.RESISTED_TEMPTATION -> Color(0xFFE8F5E9)
+                            ev.isNegativeTrigger -> Color(0xFFFFEBEE)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        Card(
+                            onClick = { triggerEvent(ev, useShield = useShield) },
+                            shape = RoundedCornerShape(9.dp),
+                            colors = CardDefaults.cardColors(containerColor = cardBg),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+                                Text(ev.label, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = if (ev.isNegativeTrigger) Color(0xFFB71C1C) else MaterialTheme.colorScheme.onSurface)
+                                Text(ev.shortHint, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showEventSheet = false }) { Text("Đóng") } }
+        )
+    }
+
+    // ---- Dialog: 🏆 100 Danh Hiệu & Đổi Hình Marvel (Chọn lẻ / Import ZIP) ----
+    if (showTitlesDialog) {
+        Marvel100TitlesAndAvatarsDialog(
+            prog = prog,
+            rankStatus = rankStatus,
+            onDismiss = { showTitlesDialog = false }
+        )
+    }
+
+    // ---- Dialog: 🎯 3 Quỹ Mục Tiêu & Hạn Mức Chi Tiêu Ngày ----
+    if (showGoalsDialog) {
+        MinhGoalsAndBudgetDialog(
+            prog = prog,
+            todaySpent = todaySpent,
+            onDismiss = { showGoalsDialog = false }
+        )
+    }
+
+    // ---- Dialog: Tự nhập giờ làm (có hỗ trợ Tăng ca 30p ăn tính giờ) ----
     if (showCustomShift) {
-        var sHour by remember { mutableStateOf("08") }
-        var sMin by remember { mutableStateOf("00") }
+        var sHour by remember { mutableStateOf("07") }
+        var sMin by remember { mutableStateOf("30") }
         var eHour by remember { mutableStateOf("17") }
-        var eMin by remember { mutableStateOf("00") }
+        var eMin by remember { mutableStateOf("30") }
+        var hasOt by remember { mutableStateOf(false) }
+        var otHour by remember { mutableStateOf("20") }
+        var otMin by remember { mutableStateOf("00") }
         AlertDialog(
             onDismissRequest = { showCustomShift = false },
-            title = { Text("Tự nhập giờ làm hôm nay", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Tự nhập giờ làm xưởng / ca", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("App sẽ tự tính giờ dậy, giờ ngủ bù khoa học (6.5–7.5h), giờ dọn phòng và giờ giải trí cho bạn.", fontSize = 12.sp)
-                    Text("Giờ vào làm (24h):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Tự tính ngược 30p xuất phát + mua sáng + 15p thể dục + 30p vệ sinh + nghỉ trưa 1h và chu kỳ ngủ 5×90p.", fontSize = 11.5.sp)
+                    Text("Giờ bấm thẻ vào ca (24h):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = sHour, onValueChange = { if (it.length <= 2) sHour = it.filter(Char::isDigit) }, label = { Text("Giờ (0-23)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = sMin, onValueChange = { if (it.length <= 2) sMin = it.filter(Char::isDigit) }, label = { Text("Phút (0-59)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = sHour, onValueChange = { if (it.length <= 2) sHour = it.filter(Char::isDigit) }, label = { Text("Giờ") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = sMin, onValueChange = { if (it.length <= 2) sMin = it.filter(Char::isDigit) }, label = { Text("Phút") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
                     }
-                    Text("Giờ tan làm (24h):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Giờ xuống ca hành chính (24h):", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(value = eHour, onValueChange = { if (it.length <= 2) eHour = it.filter(Char::isDigit) }, label = { Text("Giờ (0-23)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
-                        OutlinedTextField(value = eMin, onValueChange = { if (it.length <= 2) eMin = it.filter(Char::isDigit) }, label = { Text("Phút (0-59)") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = eHour, onValueChange = { if (it.length <= 2) eHour = it.filter(Char::isDigit) }, label = { Text("Giờ") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        OutlinedTextField(value = eMin, onValueChange = { if (it.length <= 2) eMin = it.filter(Char::isDigit) }, label = { Text("Phút") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = hasOt, onCheckedChange = { hasOt = it })
+                        Text("Hôm nay có tăng ca (tự chèn 30p ăn tính giờ)", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    if (hasOt) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(value = otHour, onValueChange = { if (it.length <= 2) otHour = it.filter(Char::isDigit) }, label = { Text("Giờ tan TC") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = otMin, onValueChange = { if (it.length <= 2) otMin = it.filter(Char::isDigit) }, label = { Text("Phút") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.weight(1f))
+                        }
                     }
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    val sh = (sHour.toIntOrNull() ?: 8).coerceIn(0, 23)
-                    val sm = (sMin.toIntOrNull() ?: 0).coerceIn(0, 59)
+                    val sh = (sHour.toIntOrNull() ?: 7).coerceIn(0, 23)
+                    val sm = (sMin.toIntOrNull() ?: 30).coerceIn(0, 59)
                     val eh = (eHour.toIntOrNull() ?: 17).coerceIn(0, 23)
-                    val em = (eMin.toIntOrNull() ?: 0).coerceIn(0, 59)
-                    val fresh = DailyDisciplineStore.generateCustomShiftPlan(sh, sm, eh, em)
+                    val em = (eMin.toIntOrNull() ?: 30).coerceIn(0, 59)
+                    val oh = (otHour.toIntOrNull() ?: 20).coerceIn(0, 23)
+                    val om = (otMin.toIntOrNull() ?: 0).coerceIn(0, 59)
+                    val fresh = DailyDisciplineStore.generateCustomShiftPlan(sh, sm, eh, em, hasOt, oh, om)
                     updatePlan(fresh.copy(reflection = plan.reflection))
-                    notice = "Đã sinh lịch tự động cho ca ${fresh.shiftName}"
+                    notice = "Đã sinh lịch chuẩn cho ca ${fresh.shiftName}"
                     showCustomShift = false
                 }) { Text("Sinh lịch ngay") }
             },
@@ -344,7 +720,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // Hộp thoại Thêm việc phát sinh
+    // ---- Dialog: Thêm việc phát sinh ----
     if (showAddTask) {
         var tTime by remember { mutableStateOf(ship32Fmt(System.currentTimeMillis(), "HH:mm")) }
         var tTitle by remember { mutableStateOf("") }
@@ -377,7 +753,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // Hộp thoại Sửa việc & Ký ghi chú thực tế
+    // ---- Dialog: Sửa việc & Ký ghi chú thực tế ----
     editingTask?.let { target ->
         var tTime by remember(target) { mutableStateOf(target.timeLabel) }
         var tTitle by remember(target) { mutableStateOf(target.title) }
@@ -391,7 +767,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = tTime, onValueChange = { tTime = it }, label = { Text("Khung giờ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(value = tTitle, onValueChange = { tTitle = it }, label = { Text("Nội dung công việc") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = tNote, onValueChange = { tNote = it }, label = { Text("Ghi chú thực tế khi làm (VD: Đổi sang ăn phở 35k...)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = tNote, onValueChange = { tNote = it }, label = { Text("Ghi chú thực tế (VD: Đổi sang phở 35k...)") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DisciplineCategory.values().forEach { c ->
                             FilterChip(selected = tCat == c, onClick = { tCat = c }, label = { Text(c.label, fontSize = 11.sp) })
@@ -399,7 +775,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = markDone, onCheckedChange = { markDone = it })
-                        Text("Đánh dấu đã hoàn thành & Ký giờ hiện tại", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        Text("Đánh dấu hoàn thành & Ký nhận XP", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                     }
                 }
             },
@@ -408,20 +784,20 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     enabled = tTitle.trim().isNotEmpty(),
                     onClick = {
                         val nowLbl = ship32Fmt(System.currentTimeMillis(), "HH:mm")
-                        val nextTasks = plan.tasks.map {
-                            if (it.id == target.id) {
-                                it.copy(
-                                    timeLabel = tTime.trim(),
-                                    title = tTitle.trim(),
-                                    actualNote = tNote.trim(),
-                                    category = tCat,
-                                    isDone = markDone,
-                                    signedAtLabel = if (markDone) (it.signedAtLabel.ifBlank { nowLbl }) else "",
-                                    isModified = true
-                                )
-                            } else it
-                        }
+                        val updatedTask = target.copy(
+                            timeLabel = tTime.trim(),
+                            title = tTitle.trim(),
+                            actualNote = tNote.trim(),
+                            category = tCat,
+                            isDone = markDone,
+                            signedAtLabel = if (markDone) (target.signedAtLabel.ifBlank { nowLbl }) else "",
+                            isModified = true
+                        )
+                        val nextTasks = plan.tasks.map { if (it.id == target.id) updatedTask else it }
                         updatePlan(plan.copy(tasks = nextTasks))
+                        if (markDone) {
+                            MinhProgressStore.recordTaskSigned(ctx, plan.dayKey, updatedTask, nextTasks.count { it.isDone }, nextTasks.size)
+                        }
                         editingTask = null
                     }
                 ) { Text("Lưu thay đổi") }
@@ -430,9 +806,9 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // Bảng Vinh Danh, Đánh Giá Sức Khỏe & Xuất Báo Cáo gửi Gemini
+    // ---- Dialog: Bảng Vinh Danh, Sức Khỏe & Xuất Báo Cáo gửi AI ----
     if (showSummary) {
-        val rep = remember(plan, showSummary) { DailyDisciplineStore.evaluateDay(ctx, plan) }
+        val rep = remember(plan, showSummary, diaryVer) { DailyDisciplineStore.evaluateDay(ctx, plan) }
         var refl by remember(plan) { mutableStateOf(plan.reflection) }
         var exportMsg by remember { mutableStateOf<String?>(null) }
 
@@ -443,8 +819,8 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
             },
             title = {
                 Column {
-                    Text("Bảng Vinh Danh & Sức Khỏe", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF004D40))
-                    Text("${plan.dateLabel} • ${rep.rankTitle}", fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100))
+                    Text("Bảng Vinh Danh & Sức Khỏe", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = heroAccent)
+                    Text("Lv.${rankStatus.level}/100 • ${rankStatus.title}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100))
                 }
             },
             text = {
@@ -454,16 +830,22 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                 ) {
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Hoàn thành: ${rep.completedCount}/${rep.totalCount} việc (${rep.percent}%)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            Text("Thu/Chi Nhật ký hôm nay: ${DailyDiaryStore.formatSignedMoneyVnd(rep.todayNetMoney)}", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = if (rep.todayNetMoney >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828))
-                            Text("Thích nghi: ${rep.modifiedCount} việc sửa • ${rep.deletedCount} việc xóa", fontSize = 11.5.sp, color = Color.DarkGray)
+                            Text("${rep.rankTitle} • ${rep.completedCount}/${rep.totalCount} việc (${rep.percent}%)", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            val kept = rep.dailyBudgetLimit - rep.todaySpentMoney
+                            Text(
+                                "Chi hôm nay: ${MinhDecisionEngine.formatVnd(rep.todaySpentMoney)} / ${MinhDecisionEngine.formatVnd(rep.dailyBudgetLimit)} → Giữ: ${MinhDecisionEngine.formatSignedVnd(kept)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (kept >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828)
+                            )
+                            Text("Tổng XP: ${prog.totalXp} • Streak: ${prog.streakDays} ngày • Né chi bừa: ${MinhDecisionEngine.formatVnd(prog.temptationSavedTotalVnd)}", fontSize = 11.sp, color = Color.DarkGray)
                         }
                     }
 
                     if (rep.praises.isNotEmpty()) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("👏 Lời khen khoa học cho cơ thể:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF1B5E20))
+                                Text("👏 Lời khen khoa học cho cơ thể:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1B5E20))
                                 rep.praises.forEach { Text("• $it", fontSize = 11.5.sp, color = Color(0xFF2E7D32)) }
                             }
                         }
@@ -472,7 +854,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     if (rep.warnings.isNotEmpty()) {
                         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFEBEE)), modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("⚠️ Cảnh báo cần lưu ý:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFFB71C1C))
+                                Text("⚠️ Cảnh báo cần lưu ý:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFFB71C1C))
                                 rep.warnings.forEach { Text("• $it", fontSize = 11.5.sp, color = Color(0xFFC62828)) }
                             }
                         }
@@ -496,7 +878,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                                 val txt = DailyDisciplineStore.buildDailyReportText(ctx, updated)
                                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                                     .setPrimaryClip(ClipData.newPlainText("BaoCaoKyLuat", txt))
-                                exportMsg = "Đã copy báo cáo! Bạn có thể dán thẳng cho Gemini phân tích."
+                                exportMsg = "Đã copy báo cáo! Dán thẳng lên đây cho Gemini phân tích & nâng cấp code."
                             },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00695C)),
                             modifier = Modifier.weight(1f)
@@ -527,48 +909,366 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // Hộp thoại Giải thích khoa học Giấc ngủ & 5 Chu kỳ (7.5 - 8 tiếng)
+    // ---- Dialog: Giải thích khoa học 5 Chu kỳ ngủ ----
     if (showSleepInfo) {
         AlertDialog(
             onDismissRequest = { showSleepInfo = false },
-            title = {
-                Text("💡 Ngủ 5 chu kỳ (7.5 – 8 tiếng) là gì?", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1565C0))
-            },
+            title = { Text("💡 Ngủ 5 chu kỳ (7.5 – 8 tiếng) là gì?", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1565C0)) },
             text = {
                 Column(
                     Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        "Giấc ngủ con người không phẳng lì mà lặp lại theo từng chu kỳ, mỗi chu kỳ kéo dài khoảng 90 phút (1.5 tiếng):",
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Text("Giấc ngủ lặp lại theo từng chu kỳ, mỗi chu kỳ dài khoảng 90 phút (1.5 tiếng):", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                     Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text("1 chu kỳ 90 phút gồm 4 bước:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF0D47A1))
                             Text("• Ngủ nông: Cơ thể thả lỏng, dễ tỉnh.", fontSize = 11.5.sp)
                             Text("• Ngủ sâu: Phục hồi cơ bắp, xương khớp & tăng đề kháng.", fontSize = 11.5.sp)
                             Text("• Ngủ mơ (REM): Não dọn sạch độc tố, củng cố trí nhớ & giảm stress.", fontSize = 11.5.sp)
-                            Text("• Chuyển giao: Gần tỉnh nhất — đây là lúc dậy khỏe nhất!", fontSize = 11.5.sp)
+                            Text("• Chuyển giao: Gần tỉnh nhất — dậy ngay lúc này sẽ khỏe nhất!", fontSize = 11.5.sp)
                         }
                     }
-                    Text("⏱️ Công thức tính giờ ngủ đẹp:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF004D40))
-                    Text("• 5 chu kỳ = 5 × 90 phút = 7.5 tiếng ngủ thật. Cộng thêm 15–30 phút nằm lim dim vào giấc = tổng khoảng 8 tiếng trên giường (chuẩn vàng cho người trưởng thành).", fontSize = 12.sp)
-                    Text("• 4 chu kỳ = 6 tiếng (mức tối thiểu khi bận tăng ca 12h).", fontSize = 12.sp)
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), modifier = Modifier.fillMaxWidth()) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("⚡ Tại sao ngủ 8 tiếng vẫn mệt, còn ngủ đúng chu kỳ lại khỏe?", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFFE65100))
-                            Text("Nếu báo thức reo ngay giữa lúc bạn đang ở giai đoạn Ngủ sâu, não bị giật mình đột ngột gây đau đầu, uể oải cả ngày. Dậy đúng cuối chu kỳ (sau 6h hoặc 7.5h) sẽ tỉnh táo ngay.", fontSize = 11.5.sp)
-                        }
-                    }
-                    Text("🌙 Lưu ý riêng khi đi Ca đêm:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF4A148C))
-                    Text("Ánh sáng mặt trời làm não ngừng tiết hormone ngủ (Melatonin). Tan ca đêm về nên tắm ấm, ăn nhẹ, kéo rèm kín tối và ngủ ngay để đạt đủ 4–5 chu kỳ bù sức.", fontSize = 12.sp)
+                    Text("• 5 chu kỳ = 7.5 tiếng ngủ thật (+ 15–30p lim dim = ~8 tiếng trên giường).", fontSize = 12.sp)
+                    Text("• 4 chu kỳ = 6 tiếng (mốc tối thiểu khi bận tăng ca 12h).", fontSize = 12.sp)
+                    Text("🌙 Ca đêm: Ánh sáng mặt trời làm não ngừng tiết Melatonin (hormone ngủ). Về tới nhà nên tắm ấm, ăn nhẹ, kéo rèm kín tối và ngủ ngay.", fontSize = 12.sp)
                 }
             },
-            confirmButton = {
-                Button(onClick = { showSleepInfo = false }) { Text("Đã hiểu ✓") }
-            }
+            confirmButton = { Button(onClick = { showSleepInfo = false }) { Text("Đã hiểu ✓") } }
         )
     }
+}
+
+@Composable
+private fun Marvel100TitlesAndAvatarsDialog(
+    prog: MinhProgress,
+    rankStatus: MarvelRankStatus,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val progVer by MinhProgressStore.version.collectAsState()
+    var pickingKey by remember { mutableStateOf<String?>(null) }
+    var tabIdx by remember { mutableIntStateOf(0) } // 0 = 10 Anh hùng (Đổi ảnh), 1 = 100 Danh hiệu
+    var statusMsg by remember { mutableStateOf<String?>(null) }
+
+    val pickSingleImg = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val key = pickingKey
+        if (uri != null && key != null) {
+            scope.launch(Dispatchers.IO) {
+                val ok = MinhProgressStore.saveAvatarFromUri(ctx, key, uri)
+                withContext(Dispatchers.Main) {
+                    statusMsg = if (ok) "Đã lưu ảnh đại diện [$key]!" else "Không đọc được ảnh đã chọn."
+                }
+            }
+        }
+        pickingKey = null
+    }
+
+    val pickZip = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            statusMsg = "Đang giải nén & nén gọn ảnh 320×320..."
+            scope.launch(Dispatchers.IO) {
+                val res = MinhProgressStore.importAvatarsFromZip(ctx, uri)
+                withContext(Dispatchers.Main) {
+                    res.onSuccess { n ->
+                        statusMsg = if (n > 0) "Đã nạp thành công $n ảnh anh hùng/level từ file ZIP!"
+                        else "Không tìm thấy tên file khớp (đặt tên kiểu antman.jpg, ironman.jpg, lv1.jpg...)."
+                    }.onFailure { e ->
+                        statusMsg = "Lỗi nạp ZIP: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
+                // Header
+                Row(
+                    Modifier.fillMaxWidth().background(Color(rankStatus.hero.colorHex)).padding(horizontal = 10.dp, vertical = 8.dp),
+                    Arrangement.SpaceBetween,
+                    Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("🏆 100 Danh Hiệu & Hình Marvel", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text("Hiện tại: Lv.${rankStatus.level}/100 • ${rankStatus.title}", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Default.Close, "Đóng", tint = Color.White)
+                    }
+                }
+
+                Column(Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Công tắc bật/tắt nhãn Marvel + Nút nạp ZIP ảnh hàng loạt
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Switch(
+                                checked = prog.useMarvelTheme,
+                                onCheckedChange = { MinhProgressStore.save(ctx, prog.copy(useMarvelTheme = it)) }
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text("Hiển thị tên Marvel", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                        FilledTonalButton(
+                            onClick = { pickZip.launch("application/zip") },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(Icons.Default.Backup, null, Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Nạp ZIP ảnh", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    statusMsg?.let { Text(it, fontSize = 11.5.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Bold) }
+
+                    // Tab switcher
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = tabIdx == 0,
+                            onClick = { tabIdx = 0 },
+                            label = { Text("🦸 10 Anh Hùng & Ảnh", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = tabIdx == 1,
+                            onClick = { tabIdx = 1 },
+                            label = { Text("📜 100 Danh Hiệu (Lv.1–100)", fontSize = 12.sp, fontWeight = FontWeight.Bold) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (tabIdx == 0) {
+                        Text(
+                            "Mẹo nạp ZIP nhanh: đặt tên ảnh là antman.jpg, hawkeye.jpg, spiderman.jpg, blackpanther.jpg, cap.jpg, hulk.jpg, thor.jpg, strange.jpg, marvel.jpg, ironman.jpg (hoặc lv1.jpg..lv100.jpg). App tự nén gọn 320×320 siêu nhẹ.",
+                            fontSize = 10.5.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            items(MarvelHeroTier.values().toList(), key = { it.key }) { hero ->
+                                val path = remember(progVer, hero.key) { MinhProgressStore.resolveExactAvatarPath(ctx, hero.key) }
+                                val unlocked = rankStatus.level >= hero.minLevel
+                                Card(
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (rankStatus.hero == hero) Color(hero.colorHex).copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceVariant
+                                    ),
+                                    border = if (rankStatus.hero == hero) BorderStroke(1.2.dp, Color(hero.colorHex)) else null,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        MarvelHeroAvatar(avatarPath = path, hero = hero, sizeDp = 48.dp)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "Lv.${hero.minLevel}–${hero.maxLevel} • ${hero.heroName}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                color = Color(hero.colorHex)
+                                            )
+                                            Text(hero.motto, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                if (unlocked) "✓ Đã mở khóa" else "🔒 Mở ở Lv.${hero.minLevel}",
+                                                fontSize = 10.5.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (unlocked) Color(0xFF2E7D32) else Color.Gray
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    pickingKey = hero.key
+                                                    pickSingleImg.launch("image/*")
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(30.dp)
+                                            ) {
+                                                Text(if (path != null) "Đổi ảnh" else "Chọn ảnh", fontSize = 11.sp)
+                                            }
+                                            if (path != null) {
+                                                Text(
+                                                    "Xóa ảnh",
+                                                    fontSize = 10.sp,
+                                                    color = Color(0xFFC62828),
+                                                    modifier = Modifier.clickable { MinhProgressStore.clearAvatar(ctx, hero.key) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            items(MinhDecisionEngine.MARVEL_100_TITLES, key = { it.level }) { lvInfo ->
+                                val unlocked = rankStatus.level >= lvInfo.level
+                                val isCur = rankStatus.level == lvInfo.level
+                                val lvPath = remember(progVer, lvInfo.level, lvInfo.hero.key) {
+                                    MinhProgressStore.resolveAvatarPath(ctx, lvInfo.level, lvInfo.hero.key)
+                                }
+                                Card(
+                                    shape = RoundedCornerShape(9.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = when {
+                                            isCur -> Color(lvInfo.hero.colorHex).copy(alpha = 0.16f)
+                                            unlocked -> Color(0xFFE8F5E9)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                    ),
+                                    border = if (isCur) BorderStroke(1.2.dp, Color(lvInfo.hero.colorHex)) else null,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        MarvelHeroAvatar(avatarPath = lvPath, hero = lvInfo.hero, sizeDp = 36.dp)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(
+                                                "Lv.${lvInfo.level} • ${if (prog.useMarvelTheme) lvInfo.title else lvInfo.plainTitle}",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.5.sp,
+                                                color = if (unlocked) Color(lvInfo.hero.colorHex) else Color.Gray
+                                            )
+                                            Text(
+                                                "${lvInfo.hero.heroName} • Cần ${lvInfo.requiredTotalXp} XP" + if (isCur) " • ★ ĐANG Ở ĐÂY" else "",
+                                                fontSize = 10.5.sp,
+                                                color = if (isCur) Color(0xFFE65100) else Color.Gray
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                pickingKey = "lv${lvInfo.level}"
+                                                pickSingleImg.launch("image/*")
+                                            },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Image, "Đặt ảnh riêng cho Lv.${lvInfo.level}", modifier = Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MinhGoalsAndBudgetDialog(
+    prog: MinhProgress,
+    todaySpent: Long,
+    onDismiss: () -> Unit
+) {
+    val ctx = LocalContext.current
+    val monthKey = remember { MinhProgressStore.currentMonthKey() }
+    var budgetTxt by remember(prog) { mutableStateOf(prog.dailyBudgetLimitVnd.toString()) }
+    var goldChiTxt by remember(prog) { mutableStateOf(prog.goldSavedChi.toString()) }
+    var goldCashTxt by remember(prog) { mutableStateOf(prog.goldSavedCashVnd.toString()) }
+    var goldPriceTxt by remember(prog) { mutableStateOf(if (prog.goldPricePerChiVnd > 0L) prog.goldPricePerChiVnd.toString() else "") }
+    var parentsGoalTxt by remember(prog) { mutableStateOf(prog.parentsMonthlyGoalVnd.toString()) }
+    var parentsSent by remember(prog) { mutableStateOf(prog.isParentsSentThisMonth(monthKey)) }
+    var bizGoalTxt by remember(prog) { mutableStateOf(prog.businessGoalVnd.toString()) }
+    var bizSavedTxt by remember(prog) { mutableStateOf(prog.businessSavedVnd.toString()) }
+
+    val curGoldChi = goldChiTxt.replace(",", ".").toDoubleOrNull() ?: prog.goldSavedChi
+    val curGoldCash = DailyDiaryStore.parseMoneyVnd(goldCashTxt)
+    val curGoldPrice = DailyDiaryStore.parseMoneyVnd(goldPriceTxt)
+    val equivChiFromCash = if (curGoldPrice > 0L) curGoldCash.toDouble() / curGoldPrice.toDouble() else 0.0
+    val totalGoldChi = curGoldChi + equivChiFromCash
+    val goldProgress = (totalGoldChi / prog.goldGoalChi).toFloat().coerceIn(0f, 1f)
+
+    val curBizGoal = DailyDiaryStore.parseMoneyVnd(bizGoalTxt).coerceAtLeast(1_000_000L)
+    val curBizSaved = DailyDiaryStore.parseMoneyVnd(bizSavedTxt)
+    val bizProgress = (curBizSaved.toFloat() / curBizGoal.toFloat()).coerceIn(0f, 1f)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("🎯 3 Quỹ Mục Tiêu & Hạn Mức Ngày", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1B5E20)) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 440.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Hạn mức ngày
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("💰 Hạn mức chi tiêu mỗi ngày", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF1B5E20))
+                        Text("Đã chi hôm nay (Nhật ký): ${MinhDecisionEngine.formatVnd(todaySpent)} • Tiền né chi bừa: ${MinhDecisionEngine.formatVnd(prog.temptationSavedTotalVnd)}", fontSize = 11.sp)
+                        OutlinedTextField(
+                            value = budgetTxt,
+                            onValueChange = { budgetTxt = it },
+                            label = { Text("Hạn mức ngày (VD: 80k, 80000)", fontSize = 11.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Quỹ 1: 5 cây vàng cưới bé Thương
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)), border = BorderStroke(0.8.dp, Color(0xFFFFB300)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("💍 1. Quỹ 5 cây vàng cưới bé Thương (${String.format("%.2f", totalGoldChi)} / 50 chỉ)", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, color = Color(0xFFE65100))
+                        LinearProgressIndicator(progress = { goldProgress }, color = Color(0xFFFFA000), modifier = Modifier.fillMaxWidth().height(7.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(value = goldChiTxt, onValueChange = { goldChiTxt = it }, label = { Text("Đã có (chỉ)", fontSize = 10.5.sp) }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = goldCashTxt, onValueChange = { goldCashTxt = it }, label = { Text("Tiền mặt góp (VD: 2tr)", fontSize = 10.5.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                        OutlinedTextField(
+                            value = goldPriceTxt,
+                            onValueChange = { goldPriceTxt = it },
+                            label = { Text("Giá 1 chỉ vàng thực tế bạn nhập (tùy chọn)", fontSize = 10.5.sp) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Quỹ 2: Báo hiếu cha mẹ hàng tháng
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFF3E5F5)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("❤️ 2. Quỹ Báo hiếu Cha Mẹ ($monthKey)", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, color = Color(0xFF4A148C))
+                        OutlinedTextField(value = parentsGoalTxt, onValueChange = { parentsGoalTxt = it }, label = { Text("Mốc hàng tháng (VD: 2tr, 3tr)", fontSize = 10.5.sp) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = parentsSent, onCheckedChange = { parentsSent = it })
+                            Text(if (parentsSent) "✓ Đã gửi báo hiếu tháng $monthKey!" else "Chưa gửi tháng $monthKey", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = if (parentsSent) Color(0xFF2E7D32) else Color(0xFFC62828))
+                        }
+                    }
+                }
+
+                // Quỹ 3: Vốn kinh doanh
+                Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)), modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("🚀 3. Quỹ Vốn Kinh Doanh (${(bizProgress * 100).toInt()}%)", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp, color = Color(0xFF0D47A1))
+                        LinearProgressIndicator(progress = { bizProgress }, color = Color(0xFF1565C0), modifier = Modifier.fillMaxWidth().height(7.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(value = bizSavedTxt, onValueChange = { bizSavedTxt = it }, label = { Text("Đã góp (VD: 5tr)", fontSize = 10.5.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                            OutlinedTextField(value = bizGoalTxt, onValueChange = { bizGoalTxt = it }, label = { Text("Mục tiêu (VD: 50tr)", fontSize = 10.5.sp) }, singleLine = true, modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val parsedBudget = DailyDiaryStore.parseMoneyVnd(budgetTxt).coerceAtLeast(10_000L)
+                val parsedParents = DailyDiaryStore.parseMoneyVnd(parentsGoalTxt)
+                MinhProgressStore.save(
+                    ctx,
+                    prog.copy(
+                        dailyBudgetLimitVnd = parsedBudget,
+                        goldSavedChi = curGoldChi.coerceAtLeast(0.0),
+                        goldSavedCashVnd = curGoldCash,
+                        goldPricePerChiVnd = curGoldPrice,
+                        parentsMonthlyGoalVnd = parsedParents,
+                        parentsSentMonthKey = if (parentsSent) monthKey else "",
+                        businessGoalVnd = curBizGoal,
+                        businessSavedVnd = curBizSaved
+                    )
+                )
+                onDismiss()
+            }) { Text("Lưu mục tiêu") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Hủy") } }
+    )
 }
