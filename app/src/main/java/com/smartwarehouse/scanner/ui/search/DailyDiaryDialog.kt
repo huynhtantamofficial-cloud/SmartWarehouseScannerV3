@@ -523,10 +523,9 @@ private fun DiaryCaptureAndEditDialog(
 
                 // Khung xem trước ảnh: cố định chiều cao để mở/đóng bàn phím mượt, không giật co giãn
                 val curPath = tempPhotos.getOrNull(selectedIdx)
-                val curBmpState = produceState<ImageBitmap?>(initialValue = null, curPath, imgVer) {
+                val curBmp = produceState<ImageBitmap?>(initialValue = null, curPath, imgVer) {
                     value = withContext(Dispatchers.IO) { loadDiaryBmp(curPath, 1400) }
-                val curBmp = curBmpState.value
-                }
+                }.value
                 Box(
                     Modifier.fillMaxWidth().height(previewHeightDp).background(Color.Black).clipToBounds()
                         .onSizeChanged { sz -> if (sz != previewBoxSize) previewBoxSize = sz },
