@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -181,25 +181,48 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         topBar = {
+            val findOn = featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)
             TopAppBar(
                 title = {
-                    val t = if (session.isActive) "Tìm liệu (${session.foundCount}/${session.totalCount})" else "Tìm liệu"
+                    val baseTitle = if (findOn) featCfg.labelOf(AppFeatureSettingsStore.F_FIND) else featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)
+                    val t = if (findOn && session.isActive) "$baseTitle (${session.foundCount}/${session.totalCount})" else baseTitle
                     Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
                 actions = {
-                    IconButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
-                    IconButton(onClick = { showManualAdd = !showManualAdd }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
-                    val pendCat = remember(catVer) { MasterCatalog.getPending(ctx).size }; Surface(onClick = { showCatalogMgr = true }, shape = RoundedCornerShape(50), color = if (pendCat > 0) Color(0xFFFF6F00) else Color(0xFF1B5E20)) { Text(if (pendCat > 0) "32/ĐA ($pendCat)" else "32/ĐA", color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)) }; var showSalary by remember { mutableStateOf(false) }; if (showSalary) SalaryMainDialog(onDismiss = { showSalary = false }); IconButton(onClick = { showSalary = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Payments, "Tính lương") }; IconButton(onClick = { showMovies = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Movie, "Phim Offline") }; IconButton(onClick = { showDiary = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.AutoStories, "Nhật ký ảnh") }; IconButton(onClick = { showBackup = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Backup, "Sao lưu ZIP") }
-                    if (session.isActive) {
-                        IconButton(onClick = { showInputBox = !showInputBox }, modifier = Modifier.size(36.dp)) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
-                        IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.Share, "Xuất báo cáo") }
-                        IconButton(onClick = vm::clearAll, modifier = Modifier.size(36.dp)) { Icon(Icons.Default.DeleteOutline, "Xóa hết", tint = MaterialTheme.colorScheme.error) }
+                    if (findOn) {
+                        IconButton(onClick = { pickMultiple.launch("image/*") }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Collections, "Nhập chùm ảnh") }
+                        IconButton(onClick = { showManualAdd = !showManualAdd }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.EditNote, "Thêm thủ công") }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_CATALOG)) {
+                        val pendCat = remember(catVer) { MasterCatalog.getPending(ctx).size }
+                        val catLbl = featCfg.labelOf(AppFeatureSettingsStore.F_CATALOG)
+                        Surface(onClick = { showCatalogMgr = true }, shape = RoundedCornerShape(50), color = if (pendCat > 0) Color(0xFFFF6F00) else Color(0xFF1B5E20)) {
+                            Text(if (pendCat > 0) "$catLbl ($pendCat)" else catLbl, color = Color.White, fontSize = 10.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                        }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_SALARY)) {
+                        IconButton(onClick = { showSalary = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Payments, featCfg.labelOf(AppFeatureSettingsStore.F_SALARY)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_MOVIES)) {
+                        IconButton(onClick = { showMovies = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Movie, featCfg.labelOf(AppFeatureSettingsStore.F_MOVIES)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
+                        IconButton(onClick = { showDiary = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.AutoStories, featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_BACKUP)) {
+                        IconButton(onClick = { showBackup = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Backup, featCfg.labelOf(AppFeatureSettingsStore.F_BACKUP)) }
+                    }
+                    IconButton(onClick = { showFeatureSettings = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Settings, "Cài đặt tổng") }
+                    if (findOn && session.isActive) {
+                        IconButton(onClick = { showInputBox = !showInputBox }, modifier = Modifier.size(34.dp)) { Icon(if (showInputBox) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline, "Dán list") }
+                        IconButton(onClick = { showExportDialog = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Share, "Xuất báo cáo") }
+                        IconButton(onClick = vm::clearAll, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.DeleteOutline, "Xóa hết", tint = MaterialTheme.colorScheme.error) }
                     }
                 }
             )
         },
         floatingActionButton = {
-            if (session.isActive) {
+            if (featCfg.isEnabled(AppFeatureSettingsStore.F_FIND) && session.isActive) {
                 ExtendedFloatingActionButton(
                     onClick = {
                         val z = activeZone ?: zones.firstOrNull()
@@ -214,55 +237,134 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             }
         },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = !showShip32 && !showContainerSign && !showMatLib && !showExcelLookup && !showHistory,
-                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false },
-                    icon = { Icon(Icons.Default.PlaylistAddCheck, "Tìm liệu") },
-                    label = { Text("Tìm liệu", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
-                NavigationBarItem(
-                    selected = showShip32,
-                    onClick = { showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false; showShip32 = true },
-                    icon = { Icon(Icons.Default.LocalShipping, "Gửi 32") },
-                    label = { Text("Gửi 32", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
-                NavigationBarItem(
-                    selected = showContainerSign,
-                    onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = false; showContainerSign = true },
-                    icon = {
-                        BadgedBox(badge = { if (unsignedSignCount > 0) Badge { Text("$unsignedSignCount") } }) {
-                            Icon(Icons.Default.FactCheck, "Ký list công")
-                        }
-                    },
-                    label = { Text("Ký công", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
-                NavigationBarItem(
-                    selected = showMatLib,
-                    onClick = { showShip32 = false; showContainerSign = false; showExcelLookup = false; showHistory = false; showMatLib = true },
-                    icon = { Icon(Icons.Default.Inventory2, "TT Liệu") },
-                    label = { Text("TT Liệu", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
-                NavigationBarItem(
-                    selected = showExcelLookup,
-                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showHistory = false; showExcelLookup = true },
-                    icon = { Icon(Icons.Default.TableChart, "Excel") },
-                    label = { Text("Excel", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
-                NavigationBarItem(
-                    selected = showHistory,
-                    onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = true },
-                    icon = {
-                        BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) {
-                            Icon(Icons.Default.History, "Lịch sử")
-                        }
-                    },
-                    label = { Text("Lịch sử", fontSize = 10.sp, maxLines = 1, softWrap = false) }
-                )
+            val anyWorkTab = featCfg.isEnabled(AppFeatureSettingsStore.F_FIND) ||
+                featCfg.isEnabled(AppFeatureSettingsStore.F_SHIP32) ||
+                featCfg.isEnabled(AppFeatureSettingsStore.F_SIGN) ||
+                featCfg.isEnabled(AppFeatureSettingsStore.F_MATLIB) ||
+                featCfg.isEnabled(AppFeatureSettingsStore.F_EXCEL) ||
+                featCfg.isEnabled(AppFeatureSettingsStore.F_HISTORY)
+            if (anyWorkTab) {
+                NavigationBar {
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_FIND)
+                        NavigationBarItem(
+                            selected = !showShip32 && !showContainerSign && !showMatLib && !showExcelLookup && !showHistory,
+                            onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false },
+                            icon = { Icon(Icons.Default.PlaylistAddCheck, lbl) },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_SHIP32)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_SHIP32)
+                        NavigationBarItem(
+                            selected = showShip32,
+                            onClick = { showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = false; showShip32 = true },
+                            icon = { Icon(Icons.Default.LocalShipping, lbl) },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_SIGN)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_SIGN)
+                        NavigationBarItem(
+                            selected = showContainerSign,
+                            onClick = { showShip32 = false; showMatLib = false; showExcelLookup = false; showHistory = false; showContainerSign = true },
+                            icon = {
+                                BadgedBox(badge = { if (unsignedSignCount > 0) Badge { Text("$unsignedSignCount") } }) {
+                                    Icon(Icons.Default.FactCheck, lbl)
+                                }
+                            },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_MATLIB)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_MATLIB)
+                        NavigationBarItem(
+                            selected = showMatLib,
+                            onClick = { showShip32 = false; showContainerSign = false; showExcelLookup = false; showHistory = false; showMatLib = true },
+                            icon = { Icon(Icons.Default.Inventory2, lbl) },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_EXCEL)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_EXCEL)
+                        NavigationBarItem(
+                            selected = showExcelLookup,
+                            onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showHistory = false; showExcelLookup = true },
+                            icon = { Icon(Icons.Default.TableChart, lbl) },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_HISTORY)) {
+                        val lbl = featCfg.labelOf(AppFeatureSettingsStore.F_HISTORY)
+                        NavigationBarItem(
+                            selected = showHistory,
+                            onClick = { showShip32 = false; showContainerSign = false; showMatLib = false; showExcelLookup = false; showHistory = true },
+                            icon = {
+                                BadgedBox(badge = { if (history.isNotEmpty()) Badge { Text("${history.size}") } }) {
+                                    Icon(Icons.Default.History, lbl)
+                                }
+                            },
+                            label = { Text(lbl, fontSize = 10.sp, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis) }
+                        )
+                    }
+                }
             }
         }
     ) { pad ->
 
+        if (!featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)) {
+            Column(
+                Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text("Chế độ Cá nhân", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                Text("Các tính năng công ty đã được ẩn gọn. Bấm biểu tượng Cài đặt (⚙) góc trên phải để bật lại hoặc đổi tên bất cứ lúc nào.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
+                    Card(onClick = { showDiary = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFF3E5F5)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.AutoStories, null, tint = Color(0xFF4A148C), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_DIARY), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF4A148C))
+                                Text("Chụp ảnh, lồng ngày giờ + thu chi cộng dồn theo ngày", fontSize = 12.sp, color = Color(0xFF6A1B9A))
+                            }
+                        }
+                    }
+                }
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_MOVIES)) {
+                    Card(onClick = { showMovies = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.Movie, null, tint = Color(0xFF1565C0), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_MOVIES), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF0D47A1))
+                                Text("Tải phim nền 6 luồng & xem offline full màn hình", fontSize = 12.sp, color = Color(0xFF1976D2))
+                            }
+                        }
+                    }
+                }
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_SALARY)) {
+                    Card(onClick = { showSalary = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.Payments, null, tint = Color(0xFF2E7D32), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_SALARY), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF1B5E20))
+                                Text("Theo dõi chấm công, tăng ca & lương tháng", fontSize = 12.sp, color = Color(0xFF388E3C))
+                            }
+                        }
+                    }
+                }
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_BACKUP)) {
+                    Card(onClick = { showBackup = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.Backup, null, tint = Color(0xFFE65100), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_BACKUP), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFFE65100))
+                                Text("Xuất / khôi phục dữ liệu toàn bộ ứng dụng", fontSize = 12.sp, color = Color(0xFFF57C00))
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
         LazyColumn(Modifier.fillMaxSize().padding(pad).padding(horizontal = 8.dp), contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp)) {
             if (showManualAdd) {
                 item(key = "manual_add") {
@@ -405,6 +507,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 }
             }
         }
+        }
     }
 
     if (batchPhotoUris.isNotEmpty()) {
@@ -458,6 +561,8 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     }
     if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
     if (showDiary) { DailyDiaryDialog(onDismiss = { showDiary = false }) }
+    if (showSalary) { SalaryMainDialog(onDismiss = { showSalary = false }) }
+    if (showFeatureSettings) { AppFeatureSettingsDialog(onDismiss = { showFeatureSettings = false }) }
     }
 }
 
