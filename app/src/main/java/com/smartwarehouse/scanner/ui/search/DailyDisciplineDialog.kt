@@ -94,7 +94,16 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     val diaryVer by DailyDiaryStore.version.collectAsState()
     val expVer by PersonalExpenseStore.version.collectAsState()
 
-    var plan by remember(storeVer) { mutableStateOf(DailyDisciplineStore.getOrCreateToday(ctx)) }
+    val todayKey = remember { DailyDiaryStore.formatDayKey(System.currentTimeMillis()) }
+    var viewingDayKey by remember { mutableStateOf(todayKey) }
+    val allPlans = remember(storeVer) { DailyDisciplineStore.loadAll(ctx) }
+    var plan by remember(storeVer, viewingDayKey) {
+        mutableStateOf(
+            if (viewingDayKey == todayKey) DailyDisciplineStore.getOrCreateToday(ctx)
+            else allPlans.firstOrNull { it.dayKey == viewingDayKey } ?: DailyDisciplineStore.getOrCreateToday(ctx)
+        )
+    }
+    val isViewingPastDay = plan.dayKey != todayKey
     val prog = remember(progVer) { MinhProgressStore.load(ctx) }
     val rankStatus = remember(prog.totalXp, prog.useMarvelTheme) {
         MinhDecisionEngine.resolveLevel(prog.totalXp, prog.useMarvelTheme)
@@ -118,6 +127,8 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     var showGoalsDialog by remember { mutableStateOf(false) }
     var showExpenseDialog by remember { mutableStateOf(false) }
     var showTitlesDialog by remember { mutableStateOf(false) }
+    var showHistoryDays by remember { mutableStateOf(false) }
+    var showRemindersDialog by remember { mutableStateOf(false) }
     var showAlertBanner by remember(prog.lastAlertHeadline) { mutableStateOf(prog.lastAlertHeadline.isNotBlank()) }
     var undoState by remember { mutableStateOf<Pair<DisciplineTask, Int>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -226,7 +237,13 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             )
                             Text("${plan.dayKey} • ${plan.shiftName}", color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        IconButton(onClick = { showSleepInfo = true }, modifier = Modifier.size(30.dp)) {
+                        IconButton(onClick = { showHistoryDays = true }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.History, "Lịch sử các ngày cũ", tint = Color.White)
+                        }
+                        IconButton(onClick = { showRemindersDialog = true }, modifier = Modifier.size(28.dp)) {
+                            Icon(Icons.Default.Schedule, "Nhắc nhở offline", tint = Color(0xFF80CBC4))
+                        }
+                        IconButton(onClick = { showSleepInfo = true }, modifier = Modifier.size(28.dp)) {
                             Icon(Icons.Default.Info, "Giải thích chu kỳ ngủ", tint = Color(0xFFFFD54F))
                         }
                         Spacer(Modifier.width(2.dp))
@@ -252,6 +269,24 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                         verticalArrangement = Arrangement.spacedBy(7.dp),
                         contentPadding = PaddingValues(top = 8.dp, bottom = 72.dp)
                     ) {
+                        if (isViewingPastDay) {
+                            item(key = "past_day_banner") {
+                                Card(
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
+                                    border = BorderStroke(1.dp, Color(0xFFFFA000)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text("📅 Đang xem lại ngày cũ: ${plan.dateLabel}", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFFE65100), modifier = Modifier.weight(1f))
+                                        TextButton(onClick = { viewingDayKey = todayKey }) {
+                                            Text("Về Hôm nay", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         // 1. Thẻ Rank Marvel 100 Cấp + Avatar + Tiền tiết kiệm sống
                         item(key = "hero_rank_card") {
                             Card(
@@ -883,6 +918,41 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
 
                     exportMsg?.let { Text(it, fontSize = 11.5.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Bold) }
 
+                    val keptForSettle = rep.dailyBudgetLimit - rep.todaySpentMoney
+                    if (keptForSettle > 0L && !prog.isSavingsSettledForDay(plan.dayKey)) {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF8E1)),
+                            border = BorderStroke(0.8.dp, Color(0xFFFFB300)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                Text("💰 Chốt tiền dư (+${MinhDecisionEngine.formatVnd(keptForSettle)}) đẩy thẳng vào quỹ (+20 XP):", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100))
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = {
+                                            MinhProgressStore.settleDailySurplusToGoal(ctx, plan.dayKey, toGoldGoal = true, surplusVnd = keptForSettle)
+                                                .onSuccess { exportMsg = it }.onFailure { exportMsg = it.message }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF8F00)),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1f).height(32.dp)
+                                    ) { Text("💍 Quỹ 5 cây vàng", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                                    Button(
+                                        onClick = {
+                                            MinhProgressStore.settleDailySurplusToGoal(ctx, plan.dayKey, toGoldGoal = false, surplusVnd = keptForSettle)
+                                                .onSuccess { exportMsg = it }.onFailure { exportMsg = it.message }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1f).height(32.dp)
+                                    ) { Text("🚀 Vốn kinh doanh", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                                }
+                            }
+                        }
+                    } else if (prog.isSavingsSettledForDay(plan.dayKey)) {
+                        Text("✓ Đã chốt tiền dư ngày ${plan.dateLabel} vào quỹ mục tiêu!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32))
+                    }
+
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(
                             onClick = {
@@ -920,6 +990,78 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                 }) { Text("Đóng") }
             }
         )
+    }
+
+
+    // ---- Dialog: 📅 Lịch sử các ngày cũ (xem lại phong độ & xuất lại báo cáo) ----
+    if (showHistoryDays) {
+        AlertDialog(
+            onDismissRequest = { showHistoryDays = false },
+            title = {
+                Column {
+                    Text("📅 Lịch Sử Kỷ Luật Các Ngày", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF004D40))
+                    Text("Chạm vào ngày bất kỳ để xem lại checklist & xuất lại báo cáo", fontSize = 11.5.sp, color = Color.Gray)
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (allPlans.isEmpty()) {
+                        Text("Chưa có dữ liệu lịch sử nào.", fontSize = 12.sp)
+                    } else {
+                        allPlans.forEach { p ->
+                            val dCnt = p.tasks.count { it.isDone }
+                            val tCnt = p.tasks.size
+                            val pctDay = if (tCnt == 0) 0 else (dCnt * 100) / tCnt
+                            val isSelected = p.dayKey == plan.dayKey
+                            Card(
+                                onClick = {
+                                    viewingDayKey = p.dayKey
+                                    showHistoryDays = false
+                                },
+                                shape = RoundedCornerShape(9.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (isSelected) Color(0xFFE0F2F1) else MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                border = if (isSelected) BorderStroke(1.2.dp, Color(0xFF00695C)) else null,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            "${p.dateLabel} (${p.dayKey})" + if (p.dayKey == todayKey) " • HÔM NAY" else "",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.5.sp,
+                                            color = if (p.dayKey == todayKey) Color(0xFF004D40) else MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text("${p.shiftName} • $dCnt/$tCnt việc", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = if (pctDay >= 75) Color(0xFF2E7D32) else if (pctDay >= 50) Color(0xFFEF6C00) else Color(0xFFC62828)
+                                    ) {
+                                        Text(
+                                            "$pctDay%",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.5.sp,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showHistoryDays = false }) { Text("Đóng") } }
+        )
+    }
+
+    if (showRemindersDialog) {
+        DisciplineRemindersDialog(onDismiss = { showRemindersDialog = false })
     }
 
     // ---- Dialog: Giải thích khoa học 5 Chu kỳ ngủ ----

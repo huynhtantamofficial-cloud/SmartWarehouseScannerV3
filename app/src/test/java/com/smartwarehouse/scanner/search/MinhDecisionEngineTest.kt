@@ -120,4 +120,29 @@ class MinhDecisionEngineTest {
         assertTrue("After 100 disciplined days Anh Minh should level up well past Lv.10", finalRank.level >= 15)
         assertTrue("Should accumulate saved money from resisted temptations", savedFromTemptations > 0L)
     }
+
+    @Test
+    fun verifyAutoExpenseReasonAnalysis() {
+        val alc = MinhDecisionEngine.analyzeExpenseReason("Mua 2 lon bia 1664 uống buồn", isIncome = false)
+        assertTrue(alc.isAlcohol)
+        assertFalse(alc.isJunkFood)
+        assertFalse(alc.isParentsSupport)
+
+        val junk = MinhDecisionEngine.analyzeExpenseReason("Trà sữa full topping", isIncome = false)
+        assertTrue(junk.isJunkFood)
+        assertFalse(junk.isAlcohol)
+
+        val par = MinhDecisionEngine.analyzeExpenseReason("Gửi cha mẹ tiền tháng 12", isIncome = false)
+        assertTrue(par.isParentsSupport)
+        assertFalse(par.isAlcohol)
+
+        val ok = MinhDecisionEngine.analyzeExpenseReason("Ăn sáng bánh mì trứng", isIncome = false)
+        assertFalse(ok.isAlcohol)
+        assertFalse(ok.isJunkFood)
+        assertFalse(ok.isParentsSupport)
+
+        // Income never triggers negative penalty
+        val inc = MinhDecisionEngine.analyzeExpenseReason("Bán bia thừa", isIncome = true)
+        assertFalse(inc.isAlcohol)
+    }
 }

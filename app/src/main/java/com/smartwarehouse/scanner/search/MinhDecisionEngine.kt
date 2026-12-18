@@ -171,6 +171,14 @@ private data class CandidateBranch(
     val tasks: List<DisciplineTask>
 )
 
+
+data class ExpenseReasonAnalysis(
+    val isAlcohol: Boolean = false,
+    val isJunkFood: Boolean = false,
+    val isParentsSupport: Boolean = false,
+    val matchedKeyword: String = ""
+)
+
 object MinhDecisionEngine {
 
     const val XP_TASK_SMALL = 10
@@ -708,5 +716,28 @@ object MinhDecisionEngine {
             DisciplineCategory.HEALTH -> "Xong việc nhỏ này nhận ngay +${xpForTask(chosen)} XP kỷ luật."
         }
         return "${chosen.timeLabel} • ${chosen.title}" to reason
+    }
+
+    fun analyzeExpenseReason(reason: String, isIncome: Boolean): ExpenseReasonAnalysis {
+        if (isIncome) return ExpenseReasonAnalysis()
+        val low = reason.trim().lowercase()
+        if (low.isBlank()) return ExpenseReasonAnalysis()
+
+        val parentsKeys = listOf("cha mẹ", "ba mẹ", "bố mẹ", "báo hiếu", "gửi mẹ", "gửi ba", "gửi bố", "gửi nhà", "cho mẹ", "cho ba")
+        parentsKeys.firstOrNull { low.contains(it) }?.let { kw ->
+            return ExpenseReasonAnalysis(isParentsSupport = true, matchedKeyword = kw)
+        }
+
+        val alcoholKeys = listOf("bia", "1664", "strongbow", "chill", "rượu", "nhậu", "heineken", "tiger", "saigon")
+        alcoholKeys.firstOrNull { low.contains(it) }?.let { kw ->
+            return ExpenseReasonAnalysis(isAlcohol = true, matchedKeyword = kw)
+        }
+
+        val junkKeys = listOf("bim bim", "snack", "trà sữa", "nước ngọt", "sting", "mì gói", "coca", "pepsi", "trà đường")
+        junkKeys.firstOrNull { low.contains(it) }?.let { kw ->
+            return ExpenseReasonAnalysis(isJunkFood = true, matchedKeyword = kw)
+        }
+
+        return ExpenseReasonAnalysis()
     }
 }

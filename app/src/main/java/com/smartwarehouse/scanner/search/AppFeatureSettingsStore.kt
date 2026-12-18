@@ -104,4 +104,8 @@ object AppFeatureSettingsStore {
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit().remove(KEY_JSON).apply()
         _version.value = _version.value + 1
     }
+
+    fun bumpVersion() {
+        _version.value = _version.value + 1
+    }
 }

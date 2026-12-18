@@ -78,6 +78,7 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
     var editingEntry by remember { mutableStateOf<ExpenseEntry?>(null) }
     var showExportDialog by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+    var hookFeedback by remember { mutableStateOf<ExpenseHookFeedback?>(null) }
 
     fun fetchGpsShort() {
         fetchingLoc = true
@@ -138,7 +139,7 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
             } else System.currentTimeMillis()
         } else System.currentTimeMillis()
 
-        val saved = PersonalExpenseStore.addEntry(
+        val (saved, fb) = PersonalExpenseStore.addEntryAndEvaluate(
             ctx = ctx,
             isIncome = isIncome,
             amountVnd = parsed,
@@ -148,6 +149,7 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
         )
         amountTxt = ""
         reasonTxt = ""
+        hookFeedback = fb
         notice = "✓ Đã tự lưu: ${MinhDecisionEngine.formatSignedVnd(saved.signedAmount())} • ${saved.reason}"
     }
 
@@ -300,6 +302,11 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
                                         fontSize = 13.sp
                                     )
                                 }
+                                Text(
+                                    "Mẹo chống trùng: Có chụp ảnh ghi bên Nhật ký; chi nhanh không ảnh ghi tại đây (tự cộng gộp sang Kỷ luật & Excel).",
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -307,6 +314,43 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
                     notice?.let { msg ->
                         item(key = "exp_notice") {
                             Text(msg, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1565C0))
+                        }
+                    }
+
+                    hookFeedback?.let { fb ->
+                        item(key = "exp_hook_fb") {
+                            val bg = if (fb.isPositive) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                            val bd = if (fb.isPositive) Color(0xFF2E7D32) else Color(0xFFC62828)
+                            Card(
+                                shape = RoundedCornerShape(10.dp),
+                                colors = CardDefaults.cardColors(containerColor = bg),
+                                border = BorderStroke(1.dp, bd),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text(fb.headline, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = bd, modifier = Modifier.weight(1f))
+                                        IconButton(onClick = { hookFeedback = null }, modifier = Modifier.size(22.dp)) {
+                                            Icon(Icons.Default.Close, "Ẩn", modifier = Modifier.size(15.dp), tint = bd)
+                                        }
+                                    }
+                                    Text(fb.detail, fontSize = 11.sp, color = Color.DarkGray)
+                                    if (fb.unlockedRescueXp > 0 && prog.pendingRescueXp > 0) {
+                                        Button(
+                                            onClick = {
+                                                MinhProgressStore.claimFridayRescue(ctx, todayKey)
+                                                hookFeedback = null
+                                                notice = "🤖 Cứu ván Friday thành công! Đã gỡ lại +${prog.pendingRescueXp} XP."
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.fillMaxWidth().height(32.dp)
+                                        ) {
+                                            Text("🤖 Cứu ván Friday (+${prog.pendingRescueXp} XP)", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -352,6 +396,30 @@ fun PersonalExpenseDialog(onDismiss: () -> Unit) {
                                     Checkbox(checked = includeDiaryInView, onCheckedChange = { includeDiaryInView = it }, modifier = Modifier.size(22.dp))
                                     Spacer(Modifier.width(6.dp))
                                     Text("Gộp chung thu/chi từ Nhật ký ảnh (đồng bộ cả Excel)", fontSize = 11.sp, color = Color.DarkGray)
+                                }
+                                if (keptToday > 0L && !prog.isSavingsSettledForDay(todayKey)) {
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(
+                                            onClick = {
+                                                MinhProgressStore.settleDailySurplusToGoal(ctx, todayKey, toGoldGoal = true, surplusVnd = keptToday)
+                                                    .onSuccess { notice = it }.onFailure { notice = it.message }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF8F00)),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.weight(1f).height(30.dp)
+                                        ) { Text("💍 Chốt +${MinhDecisionEngine.formatVnd(keptToday)} → Vàng", fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                        Button(
+                                            onClick = {
+                                                MinhProgressStore.settleDailySurplusToGoal(ctx, todayKey, toGoldGoal = false, surplusVnd = keptToday)
+                                                    .onSuccess { notice = it }.onFailure { notice = it.message }
+                                            },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                            modifier = Modifier.weight(1f).height(30.dp)
+                                        ) { Text("🚀 Chốt → Vốn KD", fontSize = 10.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    }
+                                } else if (prog.isSavingsSettledForDay(todayKey)) {
+                                    Text("✓ Đã chốt tiền dư hôm nay vào quỹ mục tiêu!", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32))
                                 }
                             }
                         }

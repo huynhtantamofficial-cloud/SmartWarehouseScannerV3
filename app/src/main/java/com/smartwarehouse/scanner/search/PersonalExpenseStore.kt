@@ -95,6 +95,31 @@ object PersonalExpenseStore {
         return entry
     }
 
+    fun addEntryAndEvaluate(
+        ctx: Context,
+        isIncome: Boolean,
+        amountVnd: Long,
+        reason: String,
+        location: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ): Pair<ExpenseEntry, ExpenseHookFeedback?> {
+        val entry = addEntry(ctx, isIncome, amountVnd, reason, location, timestampMs)
+        val totalToday = DailyDisciplineStore.todayExpenseTotalVnd(ctx, entry.dayKey)
+        val fb = MinhProgressStore.onExpenseRecorded(
+            ctx = ctx,
+            dayKey = entry.dayKey,
+            reason = entry.reason,
+            amountVnd = entry.amountVnd,
+            isIncome = entry.isIncome,
+            totalTodaySpentVnd = totalToday
+        )
+        return entry to fb
+    }
+
+    fun bumpVersion() {
+        _version.value = _version.value + 1
+    }
+
     fun updateEntry(ctx: Context, updated: ExpenseEntry) {
         val cleanLoc = WeeklyExpenseXlsxExporter.shortenLocation(updated.location)
         val fixed = updated.copy(

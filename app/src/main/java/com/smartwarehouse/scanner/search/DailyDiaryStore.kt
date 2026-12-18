@@ -499,6 +499,12 @@ object DailyDiaryStore {
             photoPaths = savedPaths
         )
         saveAll(ctx, listOf(entry) + loadAll(ctx))
+        if (abs(expenseAmount) > 0L && !isIncome) {
+            runCatching {
+                val totalToday = DailyDisciplineStore.todayExpenseTotalVnd(ctx, dayKey)
+                MinhProgressStore.onExpenseRecorded(ctx, dayKey, issueNote, abs(expenseAmount), isIncome = false, totalTodaySpentVnd = totalToday)
+            }
+        }
         return entry
     }
 
@@ -546,5 +552,9 @@ object DailyDiaryStore {
         val all = loadAll(ctx)
         all.firstOrNull { it.id == id }?.photoPaths?.forEach { p -> runCatching { File(p).delete() } }
         saveAll(ctx, all.filterNot { it.id == id })
+    }
+
+    fun bumpVersion() {
+        _version.value = _version.value + 1
     }
 }

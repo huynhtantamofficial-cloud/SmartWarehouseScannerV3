@@ -43,13 +43,25 @@ data class MinhProgress(
     val todayLogsDayKey: String = "",
     val todayLogs: List<String> = emptyList(),
     val awardedDayKey: String = "",
-    val awardedTaskIds: Set<String> = emptySet()
+    val awardedTaskIds: Set<String> = emptySet(),
+    val settledSavingsDayKey: String = "",
+    val overBudgetWarnedDayKey: String = ""
 ) {
+    fun isSavingsSettledForDay(dayKey: String): Boolean = settledSavingsDayKey == dayKey
     fun isShieldAvailable(weekKey: String): Boolean = shieldUsedWeekKey != weekKey
     fun isParentsSentThisMonth(monthKey: String): Boolean = parentsSentMonthKey == monthKey
     fun temptationSavedForDay(dayKey: String): Long =
         if (temptationSavedDayKey == dayKey) temptationSavedTodayVnd else 0L
 }
+
+
+data class ExpenseHookFeedback(
+    val headline: String,
+    val detail: String,
+    val isPositive: Boolean,
+    val xpDelta: Int = 0,
+    val unlockedRescueXp: Int = 0
+)
 
 object MinhProgressStore {
     private val lock = Any()
@@ -107,7 +119,9 @@ object MinhProgressStore {
                 todayLogsDayKey = o.optString("todayLogsDayKey", ""),
                 todayLogs = logs,
                 awardedDayKey = o.optString("awardedDayKey", ""),
-                awardedTaskIds = awarded
+                awardedTaskIds = awarded,
+                settledSavingsDayKey = o.optString("settledSavingsDayKey", ""),
+                overBudgetWarnedDayKey = o.optString("overBudgetWarnedDayKey", "")
             )
         }.getOrDefault(MinhProgress())
     }
@@ -143,6 +157,8 @@ object MinhProgressStore {
                 .put("todayLogs", JSONArray(p.todayLogs))
                 .put("awardedDayKey", p.awardedDayKey)
                 .put("awardedTaskIds", JSONArray(p.awardedTaskIds.toList()))
+                .put("settledSavingsDayKey", p.settledSavingsDayKey)
+                .put("overBudgetWarnedDayKey", p.overBudgetWarnedDayKey)
             dbFile(ctx).writeText(o.toString())
         }
         _version.value = _version.value + 1
@@ -319,5 +335,154 @@ object MinhProgressStore {
     fun clearAvatar(ctx: Context, key: String) {
         runCatching { File(avatarDir(ctx), "$key.jpg").delete() }
         _version.value = _version.value + 1
+    }
+
+    fun bumpVersion() {
+        _version.value = _version.value + 1
+    }
+
+    fun onExpenseRecorded(
+        ctx: Context,
+        dayKey: String,
+        reason: String,
+        amountVnd: Long,
+        isIncome: Boolean,
+        totalTodaySpentVnd: Long
+    ): ExpenseHookFeedback? {
+        if (isIncome || amountVnd <= 0L) return null
+        val cur = load(ctx)
+        val analysis = MinhDecisionEngine.analyzeExpenseReason(reason, isIncome = false)
+        val timeStr = ship32Fmt(System.currentTimeMillis(), "HH:mm")
+        val logsBase = if (cur.todayLogsDayKey == dayKey) cur.todayLogs else emptyList()
+        val m = cur.useMarvelTheme
+
+        // 1. Tự động liên kết Báo hiếu Cha Mẹ
+        if (analysis.isParentsSupport) {
+            val mk = currentMonthKey()
+            val already = cur.isParentsSentThisMonth(mk)
+            val xpGain = if (already) 0 else 25
+            val (nx, actual) = MinhDecisionEngine.applyXpWithFloor(cur.totalXp, xpGain)
+            val headline = "❤️ Tuyệt vời! Đã tự động tick Báo hiếu Cha Mẹ tháng $mk" + if (actual > 0) " (+$actual XP)" else ""
+            val detail = "Khoản '${reason.trim()}' (${MinhDecisionEngine.formatVnd(amountVnd)}) đã cập nhật thẳng vào Quỹ Báo hiếu."
+            save(
+                ctx,
+                cur.copy(
+                    totalXp = nx,
+                    parentsSentMonthKey = mk,
+                    lastAlertHeadline = headline,
+                    lastAlertBody = detail,
+                    lastAlertVillain = "",
+                    lastAlertPositive = true,
+                    todayLogsDayKey = dayKey,
+                    todayLogs = (logsBase + "[$timeStr] $headline").takeLast(40)
+                )
+            )
+            return ExpenseHookFeedback(headline, detail, isPositive = true, xpDelta = actual)
+        }
+
+        // 2. Tự động kích hoạt Hulk khi ghi Bia / Cồn (1664, Strongbow, Chill...)
+        if (analysis.isAlcohol) {
+            val (nx, actual) = MinhDecisionEngine.applyXpWithFloor(cur.totalXp, MinhDecisionEngine.PENALTY_ALCOHOL)
+            val headline = if (m) "🚨 Hulk cảnh báo ($actual XP): Phát hiện đồ uống có cồn (${analysis.matchedKeyword})"
+            else "🚨 Cảnh báo ($actual XP): Đồ uống có cồn (${analysis.matchedKeyword})"
+            val detail = "Tốn ${MinhDecisionEngine.formatVnd(amountVnd)} và ảnh hưởng giấc ngủ sâu (REM). Bấm Cứu ván Friday (+20 XP) nếu dừng ở 1 lon + uống nước ấm & ngủ đúng giờ!"
+            save(
+                ctx,
+                cur.copy(
+                    totalXp = nx,
+                    pendingRescueXp = 20,
+                    pendingRescueDesc = "Dừng ở 1 lon + uống nước ấm + ngủ đúng giờ → gỡ +20 XP",
+                    lastAlertHeadline = headline,
+                    lastAlertBody = detail,
+                    lastAlertVillain = if (m) "Hulk" else "",
+                    lastAlertPositive = false,
+                    todayLogsDayKey = dayKey,
+                    todayLogs = (logsBase + "[$timeStr] Tự động phạt $actual XP từ Chi tiêu: '$reason'").takeLast(40)
+                )
+            )
+            return ExpenseHookFeedback(headline, detail, isPositive = false, xpDelta = actual, unlockedRescueXp = 20)
+        }
+
+        // 3. Tự động kích hoạt Loki khi ghi Snack / Trà sữa / Nước ngọt
+        if (analysis.isJunkFood) {
+            val (nx, actual) = MinhDecisionEngine.applyXpWithFloor(cur.totalXp, MinhDecisionEngine.PENALTY_JUNK_FOOD)
+            val headline = if (m) "⚠️ Loki cám dỗ ($actual XP): Đồ ăn/uống nhiều đường (${analysis.matchedKeyword})"
+            else "⚠️ Cảnh báo ($actual XP): Đồ ăn kém lành mạnh (${analysis.matchedKeyword})"
+            val detail = "Uống thêm 1 ly nước lọc và dừng ăn vặt để bấm Cứu ván Friday (+8 XP)."
+            save(
+                ctx,
+                cur.copy(
+                    totalXp = nx,
+                    pendingRescueXp = maxOf(cur.pendingRescueXp, 8),
+                    pendingRescueDesc = if (cur.pendingRescueXp >= 20) cur.pendingRescueDesc else "Uống nước lọc + đánh răng sớm → gỡ +8 XP",
+                    lastAlertHeadline = headline,
+                    lastAlertBody = detail,
+                    lastAlertVillain = if (m) "Loki" else "",
+                    lastAlertPositive = false,
+                    todayLogsDayKey = dayKey,
+                    todayLogs = (logsBase + "[$timeStr] Tự động nhắc $actual XP từ Chi tiêu: '$reason'").takeLast(40)
+                )
+            )
+            return ExpenseHookFeedback(headline, detail, isPositive = false, xpDelta = actual, unlockedRescueXp = 8)
+        }
+
+        // 4. Tự động kích hoạt Thanos khi tổng chi trong ngày vượt hạn mức (1 lần/ngày)
+        if (totalTodaySpentVnd > cur.dailyBudgetLimitVnd && cur.overBudgetWarnedDayKey != dayKey) {
+            val over = totalTodaySpentVnd - cur.dailyBudgetLimitVnd
+            val (nx, actual) = MinhDecisionEngine.applyXpWithFloor(cur.totalXp, -15)
+            val headline = if (m) "🚨 Thanos cảnh báo ($actual XP): Vượt hạn mức ngày ${MinhDecisionEngine.formatVnd(over)}!"
+            else "🚨 Vượt hạn mức ngày ($actual XP): Quá ${MinhDecisionEngine.formatVnd(over)}"
+            val detail = "Tổng chi hôm nay đã đạt ${MinhDecisionEngine.formatVnd(totalTodaySpentVnd)} / ${MinhDecisionEngine.formatVnd(cur.dailyBudgetLimitVnd)}. Khóa ví từ giờ tới tối để giữ quỹ 5 cây vàng!"
+            save(
+                ctx,
+                cur.copy(
+                    totalXp = nx,
+                    overBudgetWarnedDayKey = dayKey,
+                    pendingRescueXp = maxOf(cur.pendingRescueXp, 8),
+                    pendingRescueDesc = if (cur.pendingRescueXp >= 20) cur.pendingRescueDesc else "Khóa ví từ giờ tới tối, không mua thêm gì → gỡ +8 XP",
+                    lastAlertHeadline = headline,
+                    lastAlertBody = detail,
+                    lastAlertVillain = if (m) "Thanos" else "",
+                    lastAlertPositive = false,
+                    todayLogsDayKey = dayKey,
+                    todayLogs = (logsBase + "[$timeStr] Vượt hạn mức ngày ($actual XP): tổng chi ${MinhDecisionEngine.formatVnd(totalTodaySpentVnd)}").takeLast(40)
+                )
+            )
+            return ExpenseHookFeedback(headline, detail, isPositive = false, xpDelta = actual, unlockedRescueXp = 8)
+        }
+
+        return null
+    }
+
+    fun settleDailySurplusToGoal(
+        ctx: Context,
+        dayKey: String,
+        toGoldGoal: Boolean,
+        surplusVnd: Long
+    ): Result<String> = runCatching {
+        if (surplusVnd <= 0L) error("Hôm nay không có tiền dư dưới hạn mức để chốt.")
+        val cur = load(ctx)
+        if (cur.isSavingsSettledForDay(dayKey)) error("Hôm nay bạn đã chốt tiền dư vào quỹ rồi!")
+
+        val timeStr = ship32Fmt(System.currentTimeMillis(), "HH:mm")
+        val logsBase = if (cur.todayLogsDayKey == dayKey) cur.todayLogs else emptyList()
+        val goalLabel = if (toGoldGoal) "Quỹ 5 cây vàng cưới bé Thương" else "Quỹ Vốn Kinh Doanh"
+        val (nx, _) = MinhDecisionEngine.applyXpWithFloor(cur.totalXp, 20)
+        val msg = "💰 Đã chốt +${MinhDecisionEngine.formatVnd(surplusVnd)} vào $goalLabel (+20 XP)!"
+
+        val updated = cur.copy(
+            totalXp = nx,
+            goldSavedCashVnd = if (toGoldGoal) cur.goldSavedCashVnd + surplusVnd else cur.goldSavedCashVnd,
+            businessSavedVnd = if (!toGoldGoal) cur.businessSavedVnd + surplusVnd else cur.businessSavedVnd,
+            settledSavingsDayKey = dayKey,
+            lastAlertHeadline = msg,
+            lastAlertBody = "Mỗi khoản tiền dư cuối ngày đều đưa bạn gần hơn tới mục tiêu lớn.",
+            lastAlertVillain = "",
+            lastAlertPositive = true,
+            todayLogsDayKey = dayKey,
+            todayLogs = (logsBase + "[$timeStr] $msg").takeLast(40)
+        )
+        save(ctx, updated)
+        msg
     }
 }

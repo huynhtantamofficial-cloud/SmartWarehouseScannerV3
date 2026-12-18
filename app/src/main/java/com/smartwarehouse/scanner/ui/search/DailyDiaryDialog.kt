@@ -119,6 +119,11 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                                     color = if (todayNet >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828),
                                     fontWeight = FontWeight.Bold
                                 )
+                                Text(
+                                    "Thu/chi ở đây tự cộng gộp sang Kỷ luật & Excel Chi tiêu (tránh ghi trùng 2 nơi).",
+                                    fontSize = 10.sp,
+                                    color = Color(0xFF6A1B9A)
+                                )
                             }
                             FilledTonalButton(
                                 onClick = { showCaptureFlow = true },

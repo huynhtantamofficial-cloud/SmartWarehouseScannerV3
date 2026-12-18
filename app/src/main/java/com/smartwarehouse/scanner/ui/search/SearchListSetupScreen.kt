@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showPersonalBackup by remember { mutableStateOf(false) }; var showReminders by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -184,7 +184,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             val findOn = featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)
             TopAppBar(
                 title = {
-                    val baseTitle = if (findOn) featCfg.labelOf(AppFeatureSettingsStore.F_FIND) else featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)
+                    val baseTitle = if (findOn) featCfg.labelOf(AppFeatureSettingsStore.F_FIND) else "Trợ lý Kỷ luật"
                     val t = if (findOn && session.isActive) "$baseTitle (${session.foundCount}/${session.totalCount})" else baseTitle
                     Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -216,7 +216,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         IconButton(onClick = { showDiary = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.AutoStories, featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)) }
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_BACKUP)) {
-                        IconButton(onClick = { showBackup = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Backup, featCfg.labelOf(AppFeatureSettingsStore.F_BACKUP)) }
+                        IconButton(onClick = { if (findOn) showBackup = true else showPersonalBackup = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Backup, featCfg.labelOf(AppFeatureSettingsStore.F_BACKUP)) }
                     }
                     IconButton(onClick = { showFeatureSettings = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Settings, "Cài đặt tổng") }
                     if (findOn && session.isActive) {
@@ -319,12 +319,134 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     ) { pad ->
 
         if (!featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)) {
+            val dashDiscVer by DailyDisciplineStore.version.collectAsState()
+            val dashProgVer by MinhProgressStore.version.collectAsState()
+            val dashDiaryVer by DailyDiaryStore.version.collectAsState()
+            val dashExpVer by PersonalExpenseStore.version.collectAsState()
+            val dashPlan = remember(dashDiscVer) { DailyDisciplineStore.getOrCreateToday(ctx) }
+            val dashProg = remember(dashProgVer) { MinhProgressStore.load(ctx) }
+            val dashRank = remember(dashProg.totalXp, dashProg.useMarvelTheme) { MinhDecisionEngine.resolveLevel(dashProg.totalXp, dashProg.useMarvelTheme) }
+            val dashAvatar = remember(dashProgVer, dashRank.level, dashRank.hero.key) { MinhProgressStore.resolveAvatarPath(ctx, dashRank.level, dashRank.hero.key) }
+            val dashSpent = remember(dashDiaryVer, dashExpVer, dashPlan.dayKey) { DailyDisciplineStore.todayExpenseTotalVnd(ctx, dashPlan.dayKey) }
+            val dashKept = dashProg.dailyBudgetLimitVnd - dashSpent
+            val dashDone = dashPlan.tasks.count { it.isDone }
+            val dashTotal = dashPlan.tasks.size
+            val dashNowMin = remember(dashDiscVer, dashExpVer) {
+                val c = java.util.Calendar.getInstance()
+                c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+            }
+            val dashBest = remember(dashPlan.tasks, dashSpent, dashProg.dailyBudgetLimitVnd, dashNowMin) {
+                MinhDecisionEngine.computeBestStepNow(
+                    dashNowMin,
+                    dashPlan.tasks,
+                    MinhState(nowMinutes = dashNowMin, spentTodayVnd = dashSpent, dailyBudgetLimitVnd = dashProg.dailyBudgetLimitVnd, useMarvelTheme = dashProg.useMarvelTheme)
+                )
+            }
+            val dashAccent = Color(dashRank.hero.colorHex)
+
             Column(
-                Modifier.fillMaxSize().padding(pad).padding(16.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                Modifier.fillMaxSize().padding(pad).padding(14.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                Text("Chế độ Cá nhân", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
-                Text("Các tính năng công ty đã được ẩn gọn. Bấm biểu tượng Cài đặt (⚙) góc trên phải để bật lại hoặc đổi tên bất cứ lúc nào.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                // BẢNG TÓM TẮT SỐNG NGAY MÀN HÌNH CHÍNH
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = dashAccent.copy(alpha = 0.12f)),
+                    border = BorderStroke(1.2.dp, dashAccent.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            SharedMarvelHeroAvatar(
+                                avatarPath = dashAvatar,
+                                hero = dashRank.hero,
+                                sizeDp = 50.dp,
+                                onClick = { showDiscipline = true }
+                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "Lv.${dashRank.level}/100 • ${dashRank.title}",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp,
+                                    color = dashAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    "${dashProg.totalXp} XP • 🔥 ${dashProg.streakDays} ngày • Xong $dashDone/$dashTotal việc",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LinearProgressIndicator(
+                                    progress = { dashRank.progressFraction },
+                                    color = dashAccent,
+                                    trackColor = dashAccent.copy(alpha = 0.2f),
+                                    modifier = Modifier.fillMaxWidth().height(5.dp)
+                                )
+                            }
+                        }
+
+                        // Hạn mức sống hôm nay
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = if (dashKept >= 0L) Color(0xFFE8F5E9) else Color(0xFFFFEBEE),
+                            border = BorderStroke(0.8.dp, if (dashKept >= 0L) Color(0xFF43A047) else Color(0xFFE53935)),
+                            modifier = Modifier.fillMaxWidth().clickable { showExpense = true }
+                        ) {
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                Text(
+                                    if (dashKept >= 0L) "💰 Giữ hôm nay: ${MinhDecisionEngine.formatSignedVnd(dashKept)}"
+                                    else "🚨 Vượt hạn mức: ${MinhDecisionEngine.formatSignedVnd(dashKept)}",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 12.sp,
+                                    color = if (dashKept >= 0L) Color(0xFF1B5E20) else Color(0xFFB71C1C)
+                                )
+                                Text(
+                                    "Đã chi ${MinhDecisionEngine.formatVnd(dashSpent)} / ${MinhDecisionEngine.formatVnd(dashProg.dailyBudgetLimitVnd)}",
+                                    fontSize = 10.5.sp,
+                                    color = Color.DarkGray
+                                )
+                            }
+                        }
+
+                        // Bước tốt nhất ngay lúc này
+                        Surface(
+                            shape = RoundedCornerShape(9.dp),
+                            color = Color(0xFF004D40),
+                            modifier = Modifier.fillMaxWidth().clickable { showDiscipline = true }
+                        ) {
+                            Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text("💎 Bước tốt nhất ngay lúc này:", fontSize = 10.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF80CBC4))
+                                Text(dashBest.first, fontSize = 12.5.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        // Cảnh báo đang chờ Cứu ván Friday (nếu có)
+                        if (dashProg.pendingRescueXp > 0) {
+                            Button(
+                                onClick = { MinhProgressStore.claimFridayRescue(ctx, dashPlan.dayKey) },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1565C0)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.fillMaxWidth().height(34.dp)
+                            ) {
+                                Text("🤖 Cứu ván Friday (+${dashProg.pendingRescueXp} XP): ${dashProg.pendingRescueDesc}", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        // 3 nút thao tác nhanh
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FilledTonalButton(onClick = { showDiscipline = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.weight(1f).height(34.dp)) {
+                                Text("✓ Kỷ luật", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(onClick = { showExpense = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.weight(1f).height(34.dp)) {
+                                Text("💸 Ghi chi", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                            FilledTonalButton(onClick = { showReminders = true }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.weight(1f).height(34.dp)) {
+                                Text("🔔 Nhắc nhở", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
                 if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
                     Card(onClick = { showDiscipline = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -381,12 +503,12 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     }
                 }
                 if (featCfg.isEnabled(AppFeatureSettingsStore.F_BACKUP)) {
-                    Card(onClick = { showBackup = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), modifier = Modifier.fillMaxWidth()) {
+                    Card(onClick = { showPersonalBackup = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Icon(Icons.Default.Backup, null, tint = Color(0xFFE65100), modifier = Modifier.size(32.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(featCfg.labelOf(AppFeatureSettingsStore.F_BACKUP), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFFE65100))
-                                Text("Xuất / khôi phục dữ liệu toàn bộ ứng dụng", fontSize = 12.sp, color = Color(0xFFF57C00))
+                                Text("Sao lưu & khôi phục trọn bộ Kỷ luật, Marvel, Chi tiêu, Nhật ký", fontSize = 12.sp, color = Color(0xFFF57C00))
                             }
                         }
                     }
@@ -590,6 +712,8 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
     if (showDiscipline) { DailyDisciplineDialog(onDismiss = { showDiscipline = false }) }
     if (showExpense) { PersonalExpenseDialog(onDismiss = { showExpense = false }) }
+    if (showPersonalBackup) { PersonalBackupDialog(onOpenLegacyWarehouseBackup = { showBackup = true }, onDismiss = { showPersonalBackup = false }) }
+    if (showReminders) { DisciplineRemindersDialog(onDismiss = { showReminders = false }) }
     if (showDiary) { DailyDiaryDialog(onDismiss = { showDiary = false }) }
     if (showSalary) { SalaryMainDialog(onDismiss = { showSalary = false }) }
     if (showFeatureSettings) { AppFeatureSettingsDialog(onDismiss = { showFeatureSettings = false }) }

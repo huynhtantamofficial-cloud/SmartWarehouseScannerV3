@@ -452,4 +452,8 @@ object DailyDisciplineStore {
             out.absolutePath
         }
     }
+
+    fun bumpVersion() {
+        _version.value = _version.value + 1
+    }
 }
