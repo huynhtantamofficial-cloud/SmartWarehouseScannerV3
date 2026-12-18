@@ -548,7 +548,7 @@ private fun DiaryCaptureAndEditDialog(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Chỉnh sửa & Lồng chữ", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        Text("Thư mục: $todayKey • Kéo chữ trong ảnh", color = Color(0xFFE1BEE7), fontSize = 10.5.sp)
+                        Text("Thư mục: $todayKey • Kéo chữ trong ảnh", color = Color(0xFFE1BEE7), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
                         enabled = canSave,
@@ -892,7 +892,7 @@ private fun DiaryCaptureAndEditDialog(
                         onClick = { triggerSave() },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF4A148C)),
-                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 10.dp).height(44.dp)
+                        modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 34.dp).height(44.dp)
                     ) {
                         if (saving) {
                             CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
