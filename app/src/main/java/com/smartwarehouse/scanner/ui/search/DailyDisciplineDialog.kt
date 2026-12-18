@@ -39,6 +39,7 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     var showAddTask by remember { mutableStateOf(false) }
     var editingTask by remember { mutableStateOf<DisciplineTask?>(null) }
     var showSummary by remember { mutableStateOf(false) }
+    var showSleepInfo by remember { mutableStateOf(false) }
     var undoState by remember { mutableStateOf<Pair<DisciplineTask, Int>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
 
@@ -95,6 +96,10 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             Text("Kỷ Luật & Lịch Trình Khoa Học", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text("${plan.dayKey} • ${plan.shiftName}", color = Color(0xFFB2DFDB), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
+                        IconButton(onClick = { showSleepInfo = true }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Default.Info, "Giải thích chu kỳ ngủ", tint = Color(0xFFFFD54F))
+                        }
+                        Spacer(Modifier.width(2.dp))
                         Button(
                             onClick = { showSummary = true },
                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFD54F), contentColor = Color.Black),
@@ -166,7 +171,16 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                                     trackColor = Color(0xFFB2DFDB),
                                     modifier = Modifier.fillMaxWidth().height(7.dp)
                                 )
-                                Text("Mẹo: Vuốt trái/phải hoặc bấm thùng rác để xóa nhanh • Chạm vào dòng để sửa hoặc ghi thực tế", fontSize = 10.5.sp, color = Color(0xFF00695C))
+                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Text("Vuốt trái/phải để xóa • Chạm để sửa", fontSize = 10.5.sp, color = Color(0xFF00695C), modifier = Modifier.weight(1f))
+                                    Text(
+                                        "💡 Chu kỳ ngủ 5×90p là gì?",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color(0xFF1565C0),
+                                        modifier = Modifier.clickable { showSleepInfo = true }.padding(vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -509,6 +523,51 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     if (refl != plan.reflection) updatePlan(plan.copy(reflection = refl.trim()))
                     showSummary = false
                 }) { Text("Đóng") }
+            }
+        )
+    }
+
+    // Hộp thoại Giải thích khoa học Giấc ngủ & 5 Chu kỳ (7.5 - 8 tiếng)
+    if (showSleepInfo) {
+        AlertDialog(
+            onDismissRequest = { showSleepInfo = false },
+            title = {
+                Text("💡 Ngủ 5 chu kỳ (7.5 – 8 tiếng) là gì?", fontSize = 16.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF1565C0))
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 420.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "Giấc ngủ con người không phẳng lì mà lặp lại theo từng chu kỳ, mỗi chu kỳ kéo dài khoảng 90 phút (1.5 tiếng):",
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("1 chu kỳ 90 phút gồm 4 bước:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF0D47A1))
+                            Text("• Ngủ nông: Cơ thể thả lỏng, dễ tỉnh.", fontSize = 11.5.sp)
+                            Text("• Ngủ sâu: Phục hồi cơ bắp, xương khớp & tăng đề kháng.", fontSize = 11.5.sp)
+                            Text("• Ngủ mơ (REM): Não dọn sạch độc tố, củng cố trí nhớ & giảm stress.", fontSize = 11.5.sp)
+                            Text("• Chuyển giao: Gần tỉnh nhất — đây là lúc dậy khỏe nhất!", fontSize = 11.5.sp)
+                        }
+                    }
+                    Text("⏱️ Công thức tính giờ ngủ đẹp:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF004D40))
+                    Text("• 5 chu kỳ = 5 × 90 phút = 7.5 tiếng ngủ thật. Cộng thêm 15–30 phút nằm lim dim vào giấc = tổng khoảng 8 tiếng trên giường (chuẩn vàng cho người trưởng thành).", fontSize = 12.sp)
+                    Text("• 4 chu kỳ = 6 tiếng (mức tối thiểu khi bận tăng ca 12h).", fontSize = 12.sp)
+                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("⚡ Tại sao ngủ 8 tiếng vẫn mệt, còn ngủ đúng chu kỳ lại khỏe?", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFFE65100))
+                            Text("Nếu báo thức reo ngay giữa lúc bạn đang ở giai đoạn Ngủ sâu, não bị giật mình đột ngột gây đau đầu, uể oải cả ngày. Dậy đúng cuối chu kỳ (sau 6h hoặc 7.5h) sẽ tỉnh táo ngay.", fontSize = 11.5.sp)
+                        }
+                    }
+                    Text("🌙 Lưu ý riêng khi đi Ca đêm:", fontWeight = FontWeight.Bold, fontSize = 12.5.sp, color = Color(0xFF4A148C))
+                    Text("Ánh sáng mặt trời làm não ngừng tiết hormone ngủ (Melatonin). Tan ca đêm về nên tắm ấm, ăn nhẹ, kéo rèm kín tối và ngủ ngay để đạt đủ 4–5 chu kỳ bù sức.", fontSize = 12.sp)
+                }
+            },
+            confirmButton = {
+                Button(onClick = { showSleepInfo = false }) { Text("Đã hiểu ✓") }
             }
         )
     }

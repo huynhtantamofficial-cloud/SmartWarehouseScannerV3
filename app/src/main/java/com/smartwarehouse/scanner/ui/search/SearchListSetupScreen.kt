@@ -209,18 +209,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
                         IconButton(onClick = { showDiscipline = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.CheckCircle, featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE)) }
                     }
-                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
-                    Card(onClick = { showDiscipline = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)), modifier = Modifier.fillMaxWidth()) {
-                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF004D40), modifier = Modifier.size(32.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF004D40))
-                                Text("Lịch khoa học theo ca, ký checklist, vinh danh & xuất báo cáo", fontSize = 12.sp, color = Color(0xFF00695C))
-                            }
-                        }
-                    }
-                }
-                if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
+                        if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
                         IconButton(onClick = { showDiary = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.AutoStories, featCfg.labelOf(AppFeatureSettingsStore.F_DIARY)) }
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_BACKUP)) {
@@ -333,6 +322,17 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             ) {
                 Text("Chế độ Cá nhân", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
                 Text("Các tính năng công ty đã được ẩn gọn. Bấm biểu tượng Cài đặt (⚙) góc trên phải để bật lại hoặc đổi tên bất cứ lúc nào.", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
+                    Card(onClick = { showDiscipline = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)), modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF004D40), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF004D40))
+                                Text("Lịch khoa học theo ca, ký checklist, vinh danh & xuất báo cáo", fontSize = 12.sp, color = Color(0xFF00695C))
+                            }
+                        }
+                    }
+                }
                 if (featCfg.isEnabled(AppFeatureSettingsStore.F_DIARY)) {
                     Card(onClick = { showDiary = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFF3E5F5)), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
