@@ -20,12 +20,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,6 +67,7 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
     val dayFolders = remember(filtered) { DailyDiaryStore.groupByDay(filtered) }
     val todayKey = remember { DailyDiaryStore.formatDayKey(System.currentTimeMillis()) }
     val todayFolder = remember(allEntries) { DailyDiaryStore.groupByDay(allEntries).firstOrNull { it.dayKey == todayKey } }
+    val todayNet = todayFolder?.totalExpense ?: 0L
 
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
@@ -77,7 +80,7 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text("Nhật Ký Ảnh & Chi Tiêu", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                        Text("Tự gom thư mục Download/${DailyDiaryStore.PUBLIC_ROOT_FOLDER}/$todayKey", color = Color(0xFFE1BEE7), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("Thư mục: Download/${DailyDiaryStore.PUBLIC_ROOT_FOLDER}/$todayKey", color = Color(0xFFE1BEE7), fontSize = 10.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
                         onClick = { showCaptureFlow = true },
@@ -110,10 +113,10 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                             Column(Modifier.weight(1f)) {
                                 Text("📁 Hôm nay: $todayKey", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = Color(0xFF4A148C))
                                 Text(
-                                    "Chi tiêu hôm nay: ${DailyDiaryStore.formatMoneyVnd(todayFolder?.totalExpense ?: 0L)} • ${todayFolder?.entries?.size ?: 0} mục • ${todayFolder?.totalPhotos ?: 0} ảnh",
+                                    "Tổng cộng dồn: ${DailyDiaryStore.formatSignedMoneyVnd(todayNet)} • ${todayFolder?.entries?.size ?: 0} mục • ${todayFolder?.totalPhotos ?: 0} ảnh",
                                     fontSize = 11.5.sp,
-                                    color = Color(0xFF6A1B9A),
-                                    fontWeight = FontWeight.SemiBold
+                                    color = if (todayNet >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                             FilledTonalButton(
@@ -131,7 +134,7 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        placeholder = { Text("Tìm ngày (17thg12nam2026), món ăn, vấn đề, địa chỉ...", fontSize = 12.sp) },
+                        placeholder = { Text("Tìm ngày (18thg12nam2026), món ăn, vấn đề, địa chỉ...", fontSize = 12.sp) },
                         leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) },
                         trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Xóa") } },
                         modifier = Modifier.fillMaxWidth()
@@ -142,7 +145,7 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Icon(Icons.Default.AutoStories, null, tint = Color.Gray, modifier = Modifier.size(46.dp))
                                 Text(
-                                    "Chưa có nhật ký nào.\nBấm \"Chụp & Ghi\" để chụp ảnh, chỉnh lồng ngày tháng + vấn đề + chi tiêu rồi lưu vào thư mục ngày.",
+                                    "Chưa có nhật ký nào.\nBấm \"Chụp & Ghi\" để chụp ảnh, lồng ngày tháng + thu/chi cộng dồn rồi lưu vào thư mục ngày.",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 13.sp
                                 )
@@ -173,10 +176,10 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                                             Column(Modifier.weight(1f)) {
                                                 Text("📁 ${folder.dayKey} (${folder.dateLabel})", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = Color(0xFF4A148C))
                                                 Text(
-                                                    "${folder.entries.size} mục • ${folder.totalPhotos} ảnh • Tổng chi: ${DailyDiaryStore.formatMoneyVnd(folder.totalExpense)}",
+                                                    "${folder.entries.size} mục • ${folder.totalPhotos} ảnh • Tổng ngày: ${DailyDiaryStore.formatSignedMoneyVnd(folder.totalExpense)}",
                                                     fontSize = 11.5.sp,
-                                                    color = Color(0xFF2E7D32),
-                                                    fontWeight = FontWeight.SemiBold
+                                                    color = if (folder.totalExpense >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                                    fontWeight = FontWeight.Bold
                                                 )
                                             }
                                             val allDayPhotos = folder.entries.flatMap { it.validPhotos() }
@@ -195,6 +198,7 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                                             HorizontalDivider()
                                             folder.entries.forEach { entry ->
                                                 val photos = entry.validPhotos()
+                                                val signed = entry.signedAmount()
                                                 Card(
                                                     shape = RoundedCornerShape(8.dp),
                                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -204,11 +208,15 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
                                                         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                                                             Text("🕒 ${entry.timeLabel}", fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4A148C))
                                                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                                if (entry.expenseAmount > 0L) {
-                                                                    Surface(shape = RoundedCornerShape(50), color = Color(0xFFFFEBEE)) {
+                                                                if (signed != 0L) {
+                                                                    val isPos = signed > 0L
+                                                                    Surface(
+                                                                        shape = RoundedCornerShape(50),
+                                                                        color = if (isPos) Color(0xFFE8F5E9) else Color(0xFFFFEBEE)
+                                                                    ) {
                                                                         Text(
-                                                                            "💰 ${DailyDiaryStore.formatMoneyVnd(entry.expenseAmount)}",
-                                                                            color = Color(0xFFC62828),
+                                                                            DailyDiaryStore.formatSignedMoneyVnd(signed),
+                                                                            color = if (isPos) Color(0xFF2E7D32) else Color(0xFFC62828),
                                                                             fontSize = 11.sp,
                                                                             fontWeight = FontWeight.Bold,
                                                                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
@@ -272,19 +280,38 @@ fun DailyDiaryDialog(onDismiss: () -> Unit) {
         var addr by remember(target) { mutableStateOf(target.address) }
         var note by remember(target) { mutableStateOf(target.issueNote) }
         var expTxt by remember(target) { mutableStateOf(if (target.expenseAmount > 0L) target.expenseAmount.toString() else "") }
+        var isInc by remember(target) { mutableStateOf(target.isIncome) }
         AlertDialog(
             onDismissRequest = { editingEntry = null },
             title = { Text("Sửa ghi chú nhật ký", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Vấn đề xảy ra / Hành động") }, maxLines = 3, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = expTxt, onValueChange = { expTxt = it }, label = { Text("Chi tiêu (VD: 50k hoặc 50000)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !isInc,
+                            onClick = { isInc = false },
+                            label = { Text("− Chi", fontWeight = FontWeight.Bold) }
+                        )
+                        FilterChip(
+                            selected = isInc,
+                            onClick = { isInc = true },
+                            label = { Text("+ Thu", fontWeight = FontWeight.Bold) }
+                        )
+                        OutlinedTextField(
+                            value = expTxt,
+                            onValueChange = { expTxt = it },
+                            label = { Text("Số tiền (50k)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     OutlinedTextField(value = addr, onValueChange = { addr = it }, label = { Text("Địa chỉ") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(onClick = {
-                    DailyDiaryStore.updateEntryText(ctx, target.id, addr, note, DailyDiaryStore.parseMoneyVnd(expTxt))
+                    DailyDiaryStore.updateEntryText(ctx, target.id, addr, note, DailyDiaryStore.parseMoneyVnd(expTxt), isInc)
                     editingEntry = null
                 }) { Text("Lưu") }
             },
@@ -345,6 +372,7 @@ private fun DiaryCaptureAndEditDialog(
     val scope = rememberCoroutineScope()
     val createdMs = remember { System.currentTimeMillis() }
     val todayKey = remember { DailyDiaryStore.formatDayKey(createdMs) }
+    val priorDayNet = remember(todayKey) { DailyDiaryStore.getDayNetTotal(ctx, todayKey) }
 
     val tempPhotos = remember { mutableStateListOf<String>() }
     var selectedIdx by remember { mutableIntStateOf(0) }
@@ -358,17 +386,36 @@ private fun DiaryCaptureAndEditDialog(
     var addressText by remember { mutableStateOf("") }
     var issueNote by remember { mutableStateOf("") }
     var expenseText by remember { mutableStateOf("") }
+    var isIncome by remember { mutableStateOf(false) } // false = Chi (-), true = Thu (+)
+    var showRunningTotal by remember { mutableStateOf(true) }
     var stampAllPhotos by remember { mutableStateOf(true) }
 
-    // Tùy biến kiểu chữ: Cỡ chữ (Nhỏ/Vừa/Lớn), Màu chữ, Có nền mờ hay Không nền (viền bóng)
+    // Định vị & danh sách vị trí kiểu Zalo
+    var loadingLocation by remember { mutableStateOf(false) }
+    var nearbyAddresses by remember { mutableStateOf<List<String>>(emptyList()) }
+    var recentAddresses by remember { mutableStateOf(DailyDiaryStore.getRecentAddresses(ctx)) }
+    var showLocationPicker by remember { mutableStateOf(false) }
+
+    // Tùy biến kiểu chữ: Cỡ chữ, Font chữ, Màu chữ, Nền
     var sizeScale by remember { mutableFloatStateOf(0.95f) }
+    var fontIdx by remember { mutableIntStateOf(0) } // 0=Hiện đại, 1=Báo chí, 2=Máy ảnh, 3=Nghiêng
     var colorIdx by remember { mutableIntStateOf(0) } // 0=Trắng, 1=Vàng, 2=Xanh lá, 3=Đen
     var withDarkBg by remember { mutableStateOf(false) }
 
-    // Vị trí tính theo tỷ lệ của ảnh thật (0..1)
     var xFrac by remember { mutableFloatStateOf(0.04f) }
-    var yFrac by remember { mutableFloatStateOf(0.74f) }
+    var yFrac by remember { mutableFloatStateOf(0.70f) }
     var previewBoxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    val fontChoices = remember {
+        listOf(
+            "Hiện đại" to (FontFamily.SansSerif to FontStyle.Normal),
+            "Báo chí" to (FontFamily.Serif to FontStyle.Normal),
+            "Máy ảnh" to (FontFamily.Monospace to FontStyle.Normal),
+            "Nghiêng" to (FontFamily.Serif to FontStyle.Italic)
+        )
+    }
+    val activeFontFamily = fontChoices[fontIdx].second.first
+    val activeFontStyle = fontChoices[fontIdx].second.second
 
     val colorChoices = remember {
         listOf(
@@ -382,11 +429,24 @@ private fun DiaryCaptureAndEditDialog(
     val activeAndroidColor = colorChoices[colorIdx].second.second
     val activeShadowColor = if (colorIdx == 3) Color.White.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.9f)
 
-    LaunchedEffect(Unit) {
-        val loc = withContext(Dispatchers.IO) { PhotoStampHelper.getLocationLine(ctx) }
-        if (!loc.isNullOrBlank() && addressText.isBlank()) {
-            addressText = DailyDiaryStore.cleanAddress(loc)
+    fun refreshLocations(overwriteCurrent: Boolean) {
+        loadingLocation = true
+        scope.launch(Dispatchers.IO) {
+            val nearby = DailyDiaryStore.fetchNearbyAddresses(ctx)
+            val recent = DailyDiaryStore.getRecentAddresses(ctx)
+            withContext(Dispatchers.Main) {
+                nearbyAddresses = nearby
+                recentAddresses = recent
+                if (nearby.isNotEmpty() && (overwriteCurrent || addressText.isBlank())) {
+                    addressText = nearby.first()
+                }
+                loadingLocation = false
+            }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        refreshLocations(overwriteCurrent = false)
     }
 
     fun cleanupTemps() {
@@ -407,11 +467,19 @@ private fun DiaryCaptureAndEditDialog(
         }
     }
 
-    val parsedExpense = remember(expenseText) { DailyDiaryStore.parseMoneyVnd(expenseText) }
-    val mainLine = remember(issueNote, parsedExpense) { DailyDiaryStore.buildMainLine(issueNote, parsedExpense) }
+    val parsedMag = remember(expenseText) { DailyDiaryStore.parseMoneyVnd(expenseText) }
+    val curSigned = remember(parsedMag, isIncome) {
+        if (parsedMag == 0L) 0L else if (isIncome) parsedMag else -parsedMag
+    }
+    val runningNet = priorDayNet + curSigned
+
+    val mainLine = remember(issueNote, curSigned) { DailyDiaryStore.buildMainLine(issueNote, curSigned) }
+    val runningTotalLine = remember(showRunningTotal, curSigned, runningNet) {
+        DailyDiaryStore.buildRunningTotalLine(showRunningTotal, curSigned, runningNet)
+    }
     val dtLine = if (includeDateTime) dateTimeText.trim() else ""
     val addrLine = if (includeAddress) addressText.trim() else ""
-    val hasAnyStamp = mainLine.isNotBlank() || dtLine.isNotBlank() || addrLine.isNotBlank()
+    val hasAnyStamp = mainLine.isNotBlank() || runningTotalLine.isNotBlank() || dtLine.isNotBlank() || addrLine.isNotBlank()
 
     if (showCamera) {
         Ship32CameraDialog(
@@ -450,11 +518,11 @@ private fun DiaryCaptureAndEditDialog(
                     }
                 }
 
-                // Khung xem trước ảnh: tính đúng vùng ảnh thật (không tràn ra viền đen)
+                // Khung xem trước ảnh: tính đúng vùng ảnh thật
                 val curPath = tempPhotos.getOrNull(selectedIdx)
                 val curBmp = remember(curPath, imgVer) { loadDiaryBmp(curPath, 1600) }
                 Box(
-                    Modifier.fillMaxWidth().weight(0.45f).background(Color.Black).clipToBounds()
+                    Modifier.fillMaxWidth().weight(0.44f).background(Color.Black).clipToBounds()
                         .onSizeChanged { previewBoxSize = it },
                     contentAlignment = Alignment.Center
                 ) {
@@ -474,6 +542,7 @@ private fun DiaryCaptureAndEditDialog(
                         if (hasAnyStamp && previewBoxSize.width > 0 && previewBoxSize.height > 0) {
                             val maxOverlayWidthDp = with(density) { (dispW * 0.90f).toDp() }
                             val mainFontSp = (13.5f * sizeScale).sp
+                            val totalFontSp = (10.8f * sizeScale).sp
                             val subFontSp = (9.5f * sizeScale).sp
                             val textShadow = Shadow(color = activeShadowColor, offset = Offset(1.5f, 1.5f), blurRadius = 4f)
 
@@ -514,9 +583,25 @@ private fun DiaryCaptureAndEditDialog(
                                             color = activeComposeColor,
                                             fontSize = mainFontSp,
                                             fontWeight = FontWeight.Bold,
+                                            fontFamily = activeFontFamily,
+                                            fontStyle = activeFontStyle,
                                             lineHeight = (16f * sizeScale).sp,
                                             style = TextStyle(shadow = textShadow),
                                             maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (runningTotalLine.isNotBlank()) {
+                                        Text(
+                                            runningTotalLine,
+                                            color = activeComposeColor.copy(alpha = 0.96f),
+                                            fontSize = totalFontSp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFamily = activeFontFamily,
+                                            fontStyle = activeFontStyle,
+                                            lineHeight = (13.5f * sizeScale).sp,
+                                            style = TextStyle(shadow = textShadow),
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -525,6 +610,8 @@ private fun DiaryCaptureAndEditDialog(
                                             dtLine,
                                             color = activeComposeColor.copy(alpha = 0.92f),
                                             fontSize = subFontSp,
+                                            fontFamily = activeFontFamily,
+                                            fontStyle = activeFontStyle,
                                             lineHeight = (12f * sizeScale).sp,
                                             style = TextStyle(shadow = textShadow),
                                             maxLines = 1,
@@ -536,6 +623,8 @@ private fun DiaryCaptureAndEditDialog(
                                             addrLine,
                                             color = activeComposeColor.copy(alpha = 0.90f),
                                             fontSize = subFontSp,
+                                            fontFamily = activeFontFamily,
+                                            fontStyle = activeFontStyle,
                                             lineHeight = (12f * sizeScale).sp,
                                             style = TextStyle(shadow = textShadow),
                                             maxLines = 2,
@@ -582,7 +671,7 @@ private fun DiaryCaptureAndEditDialog(
 
                 // Khu vực chỉnh sửa thông tin & kiểu chữ
                 Column(
-                    Modifier.fillMaxWidth().weight(0.55f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
+                    Modifier.fillMaxWidth().weight(0.56f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Dải ảnh đã chụp + nút Chụp thêm / Thư viện
@@ -606,7 +695,18 @@ private fun DiaryCaptureAndEditDialog(
                         }
                     }
 
-                    // Thanh chỉnh kiểu chữ: Cỡ chữ + Nền + Màu chữ
+                    // Hàng 1: Chọn Font chữ đẹp
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                        fontChoices.forEachIndexed { idx, (lbl, pair) ->
+                            FilterChip(
+                                selected = fontIdx == idx,
+                                onClick = { fontIdx = idx },
+                                label = { Text(lbl, fontSize = 11.sp, fontFamily = pair.first, fontStyle = pair.second, fontWeight = FontWeight.SemiBold) }
+                            )
+                        }
+                    }
+
+                    // Hàng 2: Nền + Cỡ chữ + Màu chữ
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                         FilterChip(selected = !withDarkBg, onClick = { withDarkBg = !withDarkBg }, label = { Text(if (withDarkBg) "Nền mờ" else "Không nền", fontSize = 11.sp, fontWeight = FontWeight.Bold) })
                         listOf("Nhỏ" to 0.78f, "Vừa" to 0.95f, "Lớn" to 1.2f).forEach { (lbl, sc) ->
@@ -621,23 +721,60 @@ private fun DiaryCaptureAndEditDialog(
                     OutlinedTextField(
                         value = issueNote,
                         onValueChange = { issueNote = it },
-                        label = { Text("Vấn đề xảy ra / Hành động (VD: Mua gà rán, Sửa xe...)", fontSize = 11.5.sp) },
+                        label = { Text("Vấn đề xảy ra / Hành động (VD: Mua xôi, Mua Sting...)", fontSize = 11.5.sp) },
                         maxLines = 2,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Chi tiêu + chọn nhanh mệnh giá
-                    OutlinedTextField(
-                        value = expenseText,
-                        onValueChange = { expenseText = it },
-                        label = { Text("Chi tiêu (VD: 50k, 120000 - để trống nếu không chi)", fontSize = 11.5.sp) },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        listOf("15k", "25k", "35k", "50k", "100k", "200k", "500k").forEach { chip ->
-                            AssistChip(onClick = { expenseText = chip }, label = { Text(chip, fontSize = 11.sp, fontWeight = FontWeight.Bold) })
+                    // Thu (+) / Chi (-) gọn gàng ngay cạnh ô nhập số tiền
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = { isIncome = false },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (!isIncome) Color(0xFFC62828) else Color(0xFFE0E0E0),
+                                contentColor = if (!isIncome) Color.White else Color.DarkGray
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(50.dp)
+                        ) {
+                            Text("−", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        Button(
+                            onClick = { isIncome = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isIncome) Color(0xFF2E7D32) else Color(0xFFE0E0E0),
+                                contentColor = if (isIncome) Color.White else Color.DarkGray
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(50.dp)
+                        ) {
+                            Text("+", fontSize = 20.sp, fontWeight = FontWeight.ExtraBold)
+                        }
+                        OutlinedTextField(
+                            value = expenseText,
+                            onValueChange = { expenseText = it },
+                            label = { Text(if (isIncome) "Thu vào (VD: 100k, 1.5tr)" else "Chi tiêu (VD: 20k, 50000)", fontSize = 11.5.sp) },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Hiển thị cộng dồn trực tiếp
+                    if (curSigned != 0L || priorDayNet != 0L) {
+                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                            Text(
+                                "Trước đó: ${DailyDiaryStore.formatSignedMoneyVnd(priorDayNet)}  →  Tổng ngày: ${DailyDiaryStore.formatSignedMoneyVnd(runningNet)}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (runningNet >= 0L) Color(0xFF2E7D32) else Color(0xFFC62828),
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = showRunningTotal,
+                                onClick = { showRunningTotal = !showRunningTotal },
+                                label = { Text("Hiện tổng dồn", fontSize = 10.5.sp) }
+                            )
                         }
                     }
 
@@ -659,19 +796,42 @@ private fun DiaryCaptureAndEditDialog(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+
                     if (includeAddress) {
-                        OutlinedTextField(
-                            value = addressText,
-                            onValueChange = { addressText = it },
-                            label = { Text("Địa chỉ / Địa điểm (có thể sửa gọn lại)", fontSize = 11.5.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = addressText,
+                                onValueChange = { addressText = it },
+                                label = { Text("Địa chỉ / Địa điểm", fontSize = 11.5.sp) },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalIconButton(
+                                onClick = { refreshLocations(overwriteCurrent = true) },
+                                enabled = !loadingLocation,
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                if (loadingLocation) {
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(Icons.Default.MyLocation, "Lấy lại GPS", modifier = Modifier.size(20.dp))
+                                }
+                            }
+                            FilledTonalIconButton(
+                                onClick = {
+                                    if (nearbyAddresses.isEmpty()) refreshLocations(overwriteCurrent = false)
+                                    showLocationPicker = true
+                                },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(Icons.Default.LocationOn, "Chọn vị trí kiểu Zalo", modifier = Modifier.size(20.dp))
+                            }
+                        }
                     }
 
                     // Nút xác nhận lưu
                     Button(
-                        enabled = !saving && (tempPhotos.isNotEmpty() || issueNote.isNotBlank() || parsedExpense > 0L),
+                        enabled = !saving && (tempPhotos.isNotEmpty() || issueNote.isNotBlank() || parsedMag > 0L),
                         onClick = {
                             saving = true
                             scope.launch(Dispatchers.IO) {
@@ -679,18 +839,21 @@ private fun DiaryCaptureAndEditDialog(
                                     ctx = ctx,
                                     tempPhotoPaths = tempPhotos.toList(),
                                     mainLine = mainLine,
+                                    runningTotalLine = runningTotalLine,
                                     dateTimeLine = dtLine,
                                     addressLine = addrLine,
                                     xFrac = xFrac,
                                     yFrac = yFrac,
                                     sizeScale = sizeScale,
+                                    fontIdx = fontIdx,
                                     textColorArgb = activeAndroidColor,
                                     withDarkBg = withDarkBg,
                                     stampAllPhotos = stampAllPhotos,
                                     selectedPhotoIndex = selectedIdx,
                                     address = if (includeAddress) addressText else "",
                                     issueNote = issueNote,
-                                    expenseAmount = parsedExpense,
+                                    expenseAmount = parsedMag,
+                                    isIncome = isIncome,
                                     createdAtMs = createdMs
                                 )
                                 withContext(Dispatchers.Main) {
@@ -716,5 +879,85 @@ private fun DiaryCaptureAndEditDialog(
                 }
             }
         }
+    }
+
+    // Hộp thoại chọn vị trí kiểu Zalo (nhiều gợi ý GPS gần đây + lịch sử vị trí đã lưu)
+    if (showLocationPicker) {
+        AlertDialog(
+            onDismissRequest = { showLocationPicker = false },
+            title = {
+                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                    Text("Chọn vị trí", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    TextButton(
+                        enabled = !loadingLocation,
+                        onClick = { refreshLocations(overwriteCurrent = false) }
+                    ) {
+                        Icon(Icons.Default.Refresh, null, Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (loadingLocation) "Đang tìm..." else "Định vị lại", fontSize = 12.sp)
+                    }
+                }
+            },
+            text = {
+                Column(
+                    Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text("📍 Gợi ý quanh vị trí hiện tại", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF4A148C))
+                    if (loadingLocation && nearbyAddresses.isEmpty()) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Text("Đang lấy danh sách vị trí GPS...", fontSize = 12.sp)
+                        }
+                    } else if (nearbyAddresses.isEmpty()) {
+                        Text("Chưa lấy được GPS. Hãy bật vị trí trên máy rồi bấm \"Định vị lại\".", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        nearbyAddresses.forEach { addr ->
+                            Card(
+                                onClick = {
+                                    addressText = addr
+                                    showLocationPicker = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (addressText == addr) Color(0xFFF3E5F5) else MaterialTheme.colorScheme.surfaceVariant
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.Place, null, tint = Color(0xFF4A148C), modifier = Modifier.size(18.dp))
+                                    Text(addr, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    if (recentAddresses.isNotEmpty()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text("🕒 Địa điểm đã dùng gần đây", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1565C0))
+                        recentAddresses.forEach { addr ->
+                            Card(
+                                onClick = {
+                                    addressText = addr
+                                    showLocationPicker = false
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Default.History, null, tint = Color(0xFF1565C0), modifier = Modifier.size(18.dp))
+                                    Text(addr, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showLocationPicker = false }) { Text("Đóng") }
+            }
+        )
     }
 }

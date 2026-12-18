@@ -1,12 +1,19 @@
 package com.smartwarehouse.scanner.search
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.graphics.*
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,8 +23,8 @@ import java.io.File
 import java.io.FileOutputStream
 import java.text.DecimalFormat
 import java.text.DecimalFormatSymbols
-import java.text.SimpleDateFormat
 import java.util.*
+import kotlin.math.abs
 
 data class DiaryEntry(
     val id: String = UUID.randomUUID().toString(),
@@ -28,14 +35,21 @@ data class DiaryEntry(
     val address: String = "",
     val issueNote: String = "",
     val expenseAmount: Long = 0L,
+    val isIncome: Boolean = false,
     val photoPaths: List<String> = emptyList()
 ) {
     fun validPhotos(): List<String> = photoPaths.filter { File(it).exists() && File(it).length() > 0L }
 
+    fun signedAmount(): Long {
+        val mag = abs(expenseAmount)
+        if (mag == 0L) return 0L
+        return if (isIncome) mag else -mag
+    }
+
     fun matchesQuery(query: String): Boolean {
         val toks = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
         if (toks.isEmpty()) return true
-        val blob = "$dayKey $dateLabel $timeLabel $address $issueNote $expenseAmount".lowercase()
+        val blob = "$dayKey $dateLabel $timeLabel $address $issueNote $expenseAmount ${if (isIncome) "thu" else "chi"}".lowercase()
         return toks.all { blob.contains(it) }
     }
 }
@@ -44,12 +58,15 @@ data class DiaryDayFolder(
     val dayKey: String,
     val dateLabel: String,
     val entries: List<DiaryEntry>,
-    val totalExpense: Long,
+    val totalExpense: Long, // Tổng cộng dồn có dấu (+/-) trong ngày
     val totalPhotos: Int
 )
 
 object DailyDiaryStore {
     const val PUBLIC_ROOT_FOLDER = "SmartWarehouseNhatKy"
+    private const val PREF_NAME = "daily_diary_prefs"
+    private const val KEY_RECENT_ADDRESSES = "recent_addresses_json"
+
     private val dbLock = Any()
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version.asStateFlow()
@@ -75,7 +92,12 @@ object DailyDiaryStore {
     }
 
     fun parseMoneyVnd(raw: String): Long {
-        val clean = raw.trim().lowercase().replace(" ", "").replace("đ", "").replace("vnd", "")
+        val clean = raw.trim().lowercase()
+            .replace(" ", "")
+            .replace("đ", "")
+            .replace("vnd", "")
+            .removePrefix("+")
+            .removePrefix("-")
         if (clean.isEmpty()) return 0L
         val trMatch = Regex("^(\\d+(?:[.,]\\d+)?)tr(?:ieu)?$").find(clean)
         if (trMatch != null) {
@@ -92,9 +114,16 @@ object DailyDiaryStore {
     }
 
     fun formatMoneyVnd(amount: Long): String {
-        if (amount <= 0L) return "0đ"
+        val mag = abs(amount)
+        if (mag == 0L) return "0đ"
         val syms = DecimalFormatSymbols(Locale.US).apply { groupingSeparator = '.' }
-        return DecimalFormat("#,###", syms).format(amount) + "đ"
+        return DecimalFormat("#,###", syms).format(mag) + "đ"
+    }
+
+    fun formatSignedMoneyVnd(signedAmount: Long): String {
+        if (signedAmount == 0L) return "0đ"
+        val prefix = if (signedAmount > 0L) "+" else "-"
+        return prefix + formatMoneyVnd(abs(signedAmount))
     }
 
     fun loadAll(ctx: Context): List<DiaryEntry> = synchronized(dbLock) {
@@ -115,7 +144,8 @@ object DailyDiaryStore {
                     createdAtMs = ts,
                     address = o.optString("address", ""),
                     issueNote = o.optString("issueNote", ""),
-                    expenseAmount = o.optLong("expenseAmount", 0L),
+                    expenseAmount = abs(o.optLong("expenseAmount", 0L)),
+                    isIncome = o.optBoolean("isIncome", false),
                     photoPaths = pList
                 )
             }.sortedByDescending { it.createdAtMs }
@@ -135,13 +165,18 @@ object DailyDiaryStore {
                         .put("createdAtMs", e.createdAtMs)
                         .put("address", e.address)
                         .put("issueNote", e.issueNote)
-                        .put("expenseAmount", e.expenseAmount)
+                        .put("expenseAmount", abs(e.expenseAmount))
+                        .put("isIncome", e.isIncome)
                         .put("photoPaths", JSONArray(e.photoPaths))
                 )
             }
             dbFile(ctx).writeText(arr.toString())
         }
         _version.value = _version.value + 1
+    }
+
+    fun getDayNetTotal(ctx: Context, dayKey: String): Long {
+        return loadAll(ctx).filter { it.dayKey == dayKey }.sumOf { it.signedAmount() }
     }
 
     fun groupByDay(entries: List<DiaryEntry>): List<DiaryDayFolder> {
@@ -151,7 +186,7 @@ object DailyDiaryStore {
                 dayKey = dk,
                 dateLabel = sorted.first().dateLabel,
                 entries = sorted,
-                totalExpense = sorted.sumOf { it.expenseAmount },
+                totalExpense = sorted.sumOf { it.signedAmount() },
                 totalPhotos = sorted.sumOf { it.validPhotos().size }
             )
         }.sortedByDescending { it.entries.maxOfOrNull { e -> e.createdAtMs } ?: 0L }
@@ -185,29 +220,126 @@ object DailyDiaryStore {
         return s.trim().trimEnd(',').trim()
     }
 
-    fun buildMainLine(issueNote: String, expenseAmount: Long): String {
+    fun getRecentAddresses(ctx: Context): List<String> = runCatching {
+        val raw = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_RECENT_ADDRESSES, "[]").orEmpty()
+        val arr = JSONArray(raw)
+        (0 until arr.length()).mapNotNull { arr.optString(it).trim().ifBlank { null } }
+    }.getOrDefault(emptyList())
+
+    fun saveRecentAddress(ctx: Context, address: String) {
+        val clean = address.trim()
+        if (clean.length < 3) return
+        val next = (listOf(clean) + getRecentAddresses(ctx).filterNot { it.equals(clean, ignoreCase = true) }).take(10)
+        val arr = JSONArray()
+        next.forEach { arr.put(it) }
+        ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_RECENT_ADDRESSES, arr.toString())
+            .apply()
+    }
+
+    @SuppressLint("MissingPermission")
+    fun fetchNearbyAddresses(ctx: Context): List<String> {
+        val results = LinkedHashSet<String>()
+        val hasFine = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val hasCoarse = ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (hasFine || hasCoarse) {
+            runCatching {
+                val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                val providers = listOf(
+                    LocationManager.GPS_PROVIDER,
+                    LocationManager.NETWORK_PROVIDER,
+                    LocationManager.PASSIVE_PROVIDER
+                )
+                var bestLoc: Location? = null
+                for (p in providers) {
+                    val l = runCatching { lm.getLastKnownLocation(p) }.getOrNull() ?: continue
+                    if (bestLoc == null || l.time > bestLoc.time) {
+                        bestLoc = l
+                    }
+                }
+                if (bestLoc != null && Geocoder.isPresent()) {
+                    val geo = Geocoder(ctx, Locale("vi", "VN"))
+                    @Suppress("DEPRECATION")
+                    val list = runCatching { geo.getFromLocation(bestLoc.latitude, bestLoc.longitude, 8) }.getOrNull().orEmpty()
+                    for (a in list) {
+                        val full = cleanAddress(a.getAddressLine(0).orEmpty())
+                        if (full.isNotBlank()) results += full
+
+                        // Phiên bản rút gọn: Tên đường / Khu phố / Phường / Quận
+                        val parts = listOfNotNull(
+                            a.thoroughfare?.trim()?.takeIf { it.isNotBlank() },
+                            a.subLocality?.trim()?.takeIf { it.isNotBlank() },
+                            a.locality?.trim()?.takeIf { it.isNotBlank() },
+                            a.subAdminArea?.trim()?.takeIf { it.isNotBlank() },
+                            a.adminArea?.trim()?.takeIf { it.isNotBlank() }
+                        ).distinct()
+                        if (parts.size >= 2) {
+                            val shortAddr = cleanAddress(parts.joinToString(", "))
+                            if (shortAddr.isNotBlank()) results += shortAddr
+                        }
+
+                        // Phiên bản ngắn gọn 2 cấp (Phường/Xã, Quận/TP)
+                        val miniParts = listOfNotNull(
+                            a.subLocality?.trim()?.takeIf { it.isNotBlank() } ?: a.locality?.trim()?.takeIf { it.isNotBlank() },
+                            a.subAdminArea?.trim()?.takeIf { it.isNotBlank() } ?: a.adminArea?.trim()?.takeIf { it.isNotBlank() }
+                        ).distinct()
+                        if (miniParts.size >= 2) {
+                            val miniAddr = cleanAddress(miniParts.joinToString(", "))
+                            if (miniAddr.isNotBlank()) results += miniAddr
+                        }
+                    }
+                }
+            }
+        }
+        if (results.isEmpty()) {
+            val fallback = runCatching { PhotoStampHelper.getLocationLine(ctx) }.getOrNull().orEmpty()
+            val cleaned = cleanAddress(fallback)
+            if (cleaned.isNotBlank()) results += cleaned
+        }
+        return results.toList()
+    }
+
+    fun buildMainLine(issueNote: String, signedAmount: Long): String {
         val cleanNote = issueNote.trim()
-        val expStr = if (expenseAmount > 0L) formatMoneyVnd(expenseAmount) else ""
+        val moneyStr = if (signedAmount != 0L) formatSignedMoneyVnd(signedAmount) else ""
         return when {
-            cleanNote.isNotEmpty() && expStr.isNotEmpty() -> "$cleanNote  •  $expStr"
+            cleanNote.isNotEmpty() && moneyStr.isNotEmpty() -> "$cleanNote  •  $moneyStr"
             cleanNote.isNotEmpty() -> cleanNote
-            expStr.isNotEmpty() -> "Chi tiêu: $expStr"
+            moneyStr.isNotEmpty() -> moneyStr
             else -> ""
+        }
+    }
+
+    fun buildRunningTotalLine(showRunningTotal: Boolean, signedAmount: Long, runningNet: Long): String {
+        if (!showRunningTotal || signedAmount == 0L) return ""
+        return "Tổng ngày: ${formatSignedMoneyVnd(runningNet)}"
+    }
+
+    private fun resolveTypeface(fontIdx: Int, isBold: Boolean): Typeface {
+        return when (fontIdx) {
+            1 -> Typeface.create(Typeface.SERIF, if (isBold) Typeface.BOLD else Typeface.NORMAL)
+            2 -> Typeface.create(Typeface.MONOSPACE, if (isBold) Typeface.BOLD else Typeface.NORMAL)
+            3 -> Typeface.create(Typeface.SERIF, if (isBold) Typeface.BOLD_ITALIC else Typeface.ITALIC)
+            else -> Typeface.create(Typeface.SANS_SERIF, if (isBold) Typeface.BOLD else Typeface.NORMAL)
         }
     }
 
     fun stampDiaryPhoto(
         filePath: String,
         mainLine: String,
+        runningTotalLine: String,
         dateTimeLine: String,
         addressLine: String,
         xFrac: Float,
         yFrac: Float,
-        sizeScale: Float = 1.0f,
+        sizeScale: Float = 0.95f,
+        fontIdx: Int = 0,
         textColorArgb: Int = Color.WHITE,
         withDarkBg: Boolean = false
     ): Boolean = runCatching {
-        if (mainLine.isBlank() && dateTimeLine.isBlank() && addressLine.isBlank()) return false
+        if (mainLine.isBlank() && runningTotalLine.isBlank() && dateTimeLine.isBlank() && addressLine.isBlank()) return false
         val file = File(filePath)
         if (!file.exists()) return false
         val bmp = BitmapFactory.decodeFile(filePath, BitmapFactory.Options().apply { inMutable = true }) ?: return false
@@ -216,6 +348,7 @@ object DailyDiaryStore {
             val h = bmp.height.toFloat()
             val baseSize = (w * 0.032f * sizeScale).coerceIn(22f, 110f)
             val mainSize = baseSize * 1.18f
+            val totalSize = baseSize * 0.92f
             val subSize = baseSize * 0.80f
             val pad = baseSize * 0.45f
             val maxTextW = w * 0.88f
@@ -224,13 +357,19 @@ object DailyDiaryStore {
             val mainPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = textColorArgb
                 textSize = mainSize
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                typeface = resolveTypeface(fontIdx, isBold = true)
                 setShadowLayer(6f, 2.5f, 2.5f, shadowColor)
+            }
+            val totalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = textColorArgb
+                textSize = totalSize
+                typeface = resolveTypeface(fontIdx, isBold = true)
+                setShadowLayer(5.5f, 2f, 2f, shadowColor)
             }
             val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (textColorArgb == Color.BLACK) Color.argb(230, 30, 30, 30) else Color.argb(235, 245, 245, 245)
                 textSize = subSize
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+                typeface = resolveTypeface(fontIdx, isBold = false)
                 setShadowLayer(5f, 2f, 2f, shadowColor)
             }
 
@@ -250,16 +389,18 @@ object DailyDiaryStore {
                 return res
             }
 
-            val styledLines = mutableListOf<Pair<String, Boolean>>()
-            if (mainLine.isNotBlank()) wrapText(mainLine, mainPaint, 2).forEach { styledLines += it to true }
-            if (dateTimeLine.isNotBlank()) wrapText(dateTimeLine, subPaint, 1).forEach { styledLines += it to false }
-            if (addressLine.isNotBlank()) wrapText(addressLine, subPaint, 2).forEach { styledLines += it to false }
+            // Triple(text, paint, textSize)
+            val styledLines = mutableListOf<Triple<String, Paint, Float>>()
+            if (mainLine.isNotBlank()) wrapText(mainLine, mainPaint, 2).forEach { styledLines += Triple(it, mainPaint, mainSize) }
+            if (runningTotalLine.isNotBlank()) wrapText(runningTotalLine, totalPaint, 1).forEach { styledLines += Triple(it, totalPaint, totalSize) }
+            if (dateTimeLine.isNotBlank()) wrapText(dateTimeLine, subPaint, 1).forEach { styledLines += Triple(it, subPaint, subSize) }
+            if (addressLine.isNotBlank()) wrapText(addressLine, subPaint, 2).forEach { styledLines += Triple(it, subPaint, subSize) }
             if (styledLines.isEmpty()) return false
 
-            val widest = styledLines.maxOf { (txt, isMain) -> (if (isMain) mainPaint else subPaint).measureText(txt) }
-            val totalTextH = styledLines.sumOf { (_, isMain) -> ((if (isMain) mainSize else subSize) * 1.28f).toDouble() }.toFloat()
+            val widest = styledLines.maxOf { (txt, p, _) -> p.measureText(txt) }
+            val totalTextH = styledLines.sumOf { (_, _, sz) -> (sz * 1.28f).toDouble() }.toFloat()
             val boxW = (widest + pad * 2f).coerceAtMost(w * 0.94f)
-            val boxH = (totalTextH + pad * 1.4f).coerceAtMost(h * 0.60f)
+            val boxH = (totalTextH + pad * 1.4f).coerceAtMost(h * 0.65f)
 
             val bx = (xFrac * w).coerceIn(w * 0.02f, (w - boxW - w * 0.02f).coerceAtLeast(0f))
             val by = (yFrac * h).coerceIn(h * 0.02f, (h - boxH - h * 0.02f).coerceAtLeast(0f))
@@ -273,9 +414,7 @@ object DailyDiaryStore {
             }
 
             var y = by + pad * 0.7f
-            for ((txt, isMain) in styledLines) {
-                val p = if (isMain) mainPaint else subPaint
-                val sz = if (isMain) mainSize else subSize
+            for ((txt, p, sz) in styledLines) {
                 y += sz
                 canvas.drawText(txt, bx + pad, y, p)
                 y += sz * 0.28f
@@ -295,11 +434,13 @@ object DailyDiaryStore {
         ctx: Context,
         tempPhotoPaths: List<String>,
         mainLine: String,
+        runningTotalLine: String,
         dateTimeLine: String,
         addressLine: String,
         xFrac: Float,
         yFrac: Float,
         sizeScale: Float,
+        fontIdx: Int,
         textColorArgb: Int,
         withDarkBg: Boolean,
         stampAllPhotos: Boolean,
@@ -307,12 +448,13 @@ object DailyDiaryStore {
         address: String,
         issueNote: String,
         expenseAmount: Long,
+        isIncome: Boolean,
         createdAtMs: Long = System.currentTimeMillis()
     ): DiaryEntry {
         val dayKey = formatDayKey(createdAtMs)
         val destDir = dayPhotoDir(ctx, dayKey)
         val savedPaths = mutableListOf<String>()
-        val hasStamp = mainLine.isNotBlank() || dateTimeLine.isNotBlank() || addressLine.isNotBlank()
+        val hasStamp = mainLine.isNotBlank() || runningTotalLine.isNotBlank() || dateTimeLine.isNotBlank() || addressLine.isNotBlank()
 
         tempPhotoPaths.forEachIndexed { idx, tmpPath ->
             val src = File(tmpPath)
@@ -327,11 +469,13 @@ object DailyDiaryStore {
                 stampDiaryPhoto(
                     filePath = dst.absolutePath,
                     mainLine = mainLine,
+                    runningTotalLine = runningTotalLine,
                     dateTimeLine = dateTimeLine,
                     addressLine = addressLine,
                     xFrac = xFrac,
                     yFrac = yFrac,
                     sizeScale = sizeScale,
+                    fontIdx = fontIdx,
                     textColorArgb = textColorArgb,
                     withDarkBg = withDarkBg
                 )
@@ -340,14 +484,18 @@ object DailyDiaryStore {
             savedPaths += dst.absolutePath
         }
 
+        val cleanAddr = address.trim()
+        if (cleanAddr.isNotBlank()) saveRecentAddress(ctx, cleanAddr)
+
         val entry = DiaryEntry(
             dayKey = dayKey,
             dateLabel = ship32Fmt(createdAtMs, "dd/MM/yyyy"),
             timeLabel = ship32Fmt(createdAtMs, "HH:mm"),
             createdAtMs = createdAtMs,
-            address = address.trim(),
+            address = cleanAddr,
             issueNote = issueNote.trim(),
-            expenseAmount = expenseAmount,
+            expenseAmount = abs(expenseAmount),
+            isIncome = isIncome,
             photoPaths = savedPaths
         )
         saveAll(ctx, listOf(entry) + loadAll(ctx))
@@ -380,10 +528,16 @@ object DailyDiaryStore {
         }
     }
 
-    fun updateEntryText(ctx: Context, id: String, address: String, issueNote: String, expenseAmount: Long) {
+    fun updateEntryText(ctx: Context, id: String, address: String, issueNote: String, expenseAmount: Long, isIncome: Boolean) {
+        val cleanAddr = address.trim()
+        if (cleanAddr.isNotBlank()) saveRecentAddress(ctx, cleanAddr)
         val next = loadAll(ctx).map {
-            if (it.id == id) it.copy(address = address.trim(), issueNote = issueNote.trim(), expenseAmount = expenseAmount)
-            else it
+            if (it.id == id) it.copy(
+                address = cleanAddr,
+                issueNote = issueNote.trim(),
+                expenseAmount = abs(expenseAmount),
+                isIncome = isIncome
+            ) else it
         }
         saveAll(ctx, next)
     }
