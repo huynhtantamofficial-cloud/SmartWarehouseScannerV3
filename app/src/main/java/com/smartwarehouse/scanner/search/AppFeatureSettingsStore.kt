@@ -41,6 +41,7 @@ object AppFeatureSettingsStore {
     const val F_HISTORY = "history"
     const val F_CATALOG = "catalog_32da"
 
+    const val F_PLANNER = "clean_planner"
     const val F_DISCIPLINE = "discipline"
     const val F_EXPENSE = "expense"
     const val F_DIARY = "diary"
@@ -58,7 +59,8 @@ object AppFeatureSettingsStore {
         AppFeatureConfig(F_HISTORY, "Lịch sử", isWorkFeature = true, defaultEnabled = true),
         AppFeatureConfig(F_CATALOG, "32/ĐA", isWorkFeature = true, defaultEnabled = true),
         // Tính năng Cá nhân
-        AppFeatureConfig(F_DISCIPLINE, "Kỷ luật", isWorkFeature = false, defaultEnabled = true),
+        AppFeatureConfig(F_PLANNER, "Kế hoạch", isWorkFeature = false, defaultEnabled = true),
+        AppFeatureConfig(F_DISCIPLINE, "Kỷ luật cũ (Marvel)", isWorkFeature = false, defaultEnabled = false),
         AppFeatureConfig(F_EXPENSE, "Chi tiêu", isWorkFeature = false, defaultEnabled = true),
         AppFeatureConfig(F_DIARY, "Nhật ký", isWorkFeature = false, defaultEnabled = true),
         AppFeatureConfig(F_MOVIES, "Phim Offline", isWorkFeature = false, defaultEnabled = true),

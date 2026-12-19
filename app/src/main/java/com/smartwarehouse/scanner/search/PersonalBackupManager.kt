@@ -30,6 +30,7 @@ object PersonalBackupManager {
     const val PUBLIC_BACKUP_FOLDER = "SmartWarehouseBackup"
 
     private val CORE_FILES = listOf(
+        "clean_planner_db.json",
         "daily_discipline_db.json",
         "discipline_custom_tasks.json",
         "discipline_custom_templates.json",
@@ -203,6 +204,7 @@ object PersonalBackupManager {
             }
         }
         // Làm mới tức thời toàn bộ giao diện & hẹn lại thông báo
+        CleanTaskPlannerStore.bumpVersion()
         DailyDisciplineStore.bumpVersion()
         MinhProgressStore.bumpVersion()
         PersonalExpenseStore.bumpVersion()

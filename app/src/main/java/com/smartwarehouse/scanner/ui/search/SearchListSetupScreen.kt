@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showPersonalBackup by remember { mutableStateOf(false) }; var showReminders by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showPlanner by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showPersonalBackup by remember { mutableStateOf(false) }; var showReminders by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -184,7 +184,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
             val findOn = featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)
             TopAppBar(
                 title = {
-                    val baseTitle = if (findOn) featCfg.labelOf(AppFeatureSettingsStore.F_FIND) else "Trợ lý Kỷ luật"
+                    val baseTitle = if (findOn) featCfg.labelOf(AppFeatureSettingsStore.F_FIND) else "Cá nhân"
                     val t = if (findOn && session.isActive) "$baseTitle (${session.foundCount}/${session.totalCount})" else baseTitle
                     Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 },
@@ -205,6 +205,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_MOVIES)) {
                         IconButton(onClick = { showMovies = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Movie, featCfg.labelOf(AppFeatureSettingsStore.F_MOVIES)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_PLANNER)) {
+                        IconButton(onClick = { showPlanner = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.PlaylistAddCheck, featCfg.labelOf(AppFeatureSettingsStore.F_PLANNER)) }
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
                         IconButton(onClick = { showDiscipline = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.CheckCircle, featCfg.labelOf(AppFeatureSettingsStore.F_DISCIPLINE)) }
@@ -319,36 +322,62 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     ) { pad ->
 
         if (!featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)) {
-            val dashDiscVer by DailyDisciplineStore.version.collectAsState()
-            val dashProgVer by MinhProgressStore.version.collectAsState()
-            val dashDiaryVer by DailyDiaryStore.version.collectAsState()
-            val dashExpVer by PersonalExpenseStore.version.collectAsState()
-            val dashPlan = remember(dashDiscVer) { DailyDisciplineStore.getOrCreateToday(ctx) }
-            val dashProg = remember(dashProgVer) { MinhProgressStore.load(ctx) }
-            val dashRank = remember(dashProg.totalXp, dashProg.useMarvelTheme) { MinhDecisionEngine.resolveLevel(dashProg.totalXp, dashProg.useMarvelTheme) }
-            val dashAvatar = remember(dashProgVer, dashRank.level, dashRank.hero.key) { MinhProgressStore.resolveAvatarPath(ctx, dashRank.level, dashRank.hero.key) }
-            val dashSpent = remember(dashDiaryVer, dashExpVer, dashPlan.dayKey) { DailyDisciplineStore.todayExpenseTotalVnd(ctx, dashPlan.dayKey) }
-            val dashKept = dashProg.dailyBudgetLimitVnd - dashSpent
-            val dashDone = dashPlan.tasks.count { it.isDone }
-            val dashTotal = dashPlan.tasks.size
-            val dashNowMin = remember(dashDiscVer, dashExpVer) {
-                val c = java.util.Calendar.getInstance()
-                c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
-            }
-            val dashBest = remember(dashPlan.tasks, dashSpent, dashProg.dailyBudgetLimitVnd, dashNowMin) {
-                MinhDecisionEngine.computeBestStepNow(
-                    dashNowMin,
-                    dashPlan.tasks,
-                    MinhState(nowMinutes = dashNowMin, spentTodayVnd = dashSpent, dailyBudgetLimitVnd = dashProg.dailyBudgetLimitVnd, useMarvelTheme = dashProg.useMarvelTheme)
-                )
-            }
-            val dashAccent = Color(dashRank.hero.colorHex)
+            val plannerVer by CleanTaskPlannerStore.version.collectAsState()
+            val (planDone, planTotal) = remember(plannerVer) { CleanTaskPlannerStore.todaySummary(ctx) }
 
             Column(
                 Modifier.fillMaxSize().padding(pad).padding(14.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
-                // BẢNG TÓM TẮT SỐNG NGAY MÀN HÌNH CHÍNH
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_PLANNER)) {
+                    Card(
+                        onClick = { showPlanner = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F0FE)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.PlaylistAddCheck, null, tint = Color(0xFF1A73E8), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_PLANNER), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF174EA6))
+                                Text(
+                                    if (planTotal == 0) "Sạch gọn kiểu Google Tasks • Tự lặp lịch sang ngày mới"
+                                    else "Hôm nay: xong $planDone/$planTotal việc • Chạm để xem & sửa",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF1A73E8)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Bảng Kỷ luật cũ (Marvel) CHỈ hiện khi được bật trong Cài đặt tổng
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
+                    val dashDiscVer by DailyDisciplineStore.version.collectAsState()
+                    val dashProgVer by MinhProgressStore.version.collectAsState()
+                    val dashDiaryVer by DailyDiaryStore.version.collectAsState()
+                    val dashExpVer by PersonalExpenseStore.version.collectAsState()
+                    val dashPlan = remember(dashDiscVer) { DailyDisciplineStore.getOrCreateToday(ctx) }
+                    val dashProg = remember(dashProgVer) { MinhProgressStore.load(ctx) }
+                    val dashRank = remember(dashProg.totalXp, dashProg.useMarvelTheme) { MinhDecisionEngine.resolveLevel(dashProg.totalXp, dashProg.useMarvelTheme) }
+                    val dashAvatar = remember(dashProgVer, dashRank.level, dashRank.hero.key) { MinhProgressStore.resolveAvatarPath(ctx, dashRank.level, dashRank.hero.key) }
+                    val dashSpent = remember(dashDiaryVer, dashExpVer, dashPlan.dayKey) { DailyDisciplineStore.todayExpenseTotalVnd(ctx, dashPlan.dayKey) }
+                    val dashKept = dashProg.dailyBudgetLimitVnd - dashSpent
+                    val dashDone = dashPlan.tasks.count { it.isDone }
+                    val dashTotal = dashPlan.tasks.size
+                    val dashNowMin = remember(dashDiscVer, dashExpVer) {
+                        val c = java.util.Calendar.getInstance()
+                        c.get(java.util.Calendar.HOUR_OF_DAY) * 60 + c.get(java.util.Calendar.MINUTE)
+                    }
+                    val dashBest = remember(dashPlan.tasks, dashSpent, dashProg.dailyBudgetLimitVnd, dashNowMin) {
+                        MinhDecisionEngine.computeBestStepNow(
+                            dashNowMin,
+                            dashPlan.tasks,
+                            MinhState(nowMinutes = dashNowMin, spentTodayVnd = dashSpent, dailyBudgetLimitVnd = dashProg.dailyBudgetLimitVnd, useMarvelTheme = dashProg.useMarvelTheme)
+                        )
+                    }
+                    val dashAccent = Color(dashRank.hero.colorHex)
+
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = dashAccent.copy(alpha = 0.12f)),
@@ -447,7 +476,6 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                         }
                     }
                 }
-                if (featCfg.isEnabled(AppFeatureSettingsStore.F_DISCIPLINE)) {
                     Card(onClick = { showDiscipline = true }, shape = RoundedCornerShape(14.dp), colors = CardDefaults.cardColors(containerColor = Color(0xFFE0F2F1)), modifier = Modifier.fillMaxWidth()) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Icon(Icons.Default.CheckCircle, null, tint = Color(0xFF004D40), modifier = Modifier.size(32.dp))
@@ -710,6 +738,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, { vm.copyUnfoundFromHistory(it, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showHistory = false; showInputBox = false; noticeMsg = "Đã chép mã chưa xong từ ${it.dateLabel}!" }, vm::deleteHistory)
     }
     if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
+    if (showPlanner) { CleanTaskPlannerDialog(onDismiss = { showPlanner = false }) }
     if (showDiscipline) { DailyDisciplineDialog(onDismiss = { showDiscipline = false }) }
     if (showExpense) { PersonalExpenseDialog(onDismiss = { showExpense = false }) }
     if (showPersonalBackup) { PersonalBackupDialog(onOpenLegacyWarehouseBackup = { showBackup = true }, onDismiss = { showPersonalBackup = false }) }
