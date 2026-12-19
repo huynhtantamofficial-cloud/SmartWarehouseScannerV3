@@ -422,7 +422,7 @@ fun CleanTaskPlannerDialog(onDismiss: () -> Unit) {
                     Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 48.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Gợi ý nhanh 1 dòng siêu gọn chỉ hiện khi đang gõ chữ khớp việc cũ
@@ -451,10 +451,11 @@ fun CleanTaskPlannerDialog(onDismiss: () -> Unit) {
                                 value = inputTime,
                                 onValueChange = { if (it.length <= 5) inputTime = it },
                                 placeholder = { Text("05:30", fontSize = 12.sp) },
+                                textStyle = LocalTextStyle.current.copy(fontSize = 13.sp),
                                 singleLine = true,
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.width(84.dp)
+                                modifier = Modifier.width(92.dp)
                             )
                         } else {
                             FilledTonalIconButton(
