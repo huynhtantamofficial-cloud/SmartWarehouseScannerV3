@@ -31,6 +31,8 @@ object PersonalBackupManager {
 
     private val CORE_FILES = listOf(
         "daily_discipline_db.json",
+        "discipline_custom_tasks.json",
+        "discipline_custom_templates.json",
         "minh_progress_v1.json",
         "personal_expense_v1.json",
         "daily_diary_db.json"

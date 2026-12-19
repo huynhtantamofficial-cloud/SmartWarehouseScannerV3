@@ -145,4 +145,45 @@ class MinhDecisionEngineTest {
         val inc = MinhDecisionEngine.analyzeExpenseReason("Bán bia thừa", isIncome = true)
         assertFalse(inc.isAlcohol)
     }
+
+    @Test
+    fun verifyExcelStyleTaskAutocompleteAndVietnameseTypoTolerance() {
+        val history = listOf("Mua cà phê sữa ít đường", "Gọi điện cho mẹ")
+
+        // Typing "gi" should suggest "Giặt đồ" immediately
+        val resGi = MinhDecisionEngine.suggestTasksLikeExcel("gi", history)
+        assertTrue("Expected 'Giặt đồ' for query 'gi', got: $resGi", resGi.any { it.contains("Giặt đồ") })
+        assertEquals("Giặt đồ", resGi.first())
+
+        // Typo "giac" (user typed "giăc đồ") should still suggest "Giặt đồ"!
+        val resTypo = MinhDecisionEngine.suggestTasksLikeExcel("giac", history)
+        assertTrue("Expected 'Giặt đồ' for typo 'giac', got: $resTypo", resTypo.contains("Giặt đồ"))
+
+        // History item should rank higher than default when matching
+        val resHist = MinhDecisionEngine.suggestTasksLikeExcel("goi", history)
+        assertEquals("Gọi điện cho mẹ", resHist.first())
+
+        // Diacritic-insensitive matching ("don" -> "Dọn phòng gọn gàng")
+        val resDon = MinhDecisionEngine.suggestTasksLikeExcel("don", history)
+        assertTrue(resDon.any { it.contains("Dọn phòng") })
+    }
+
+    @Test
+    fun verifyFreeModeGuidanceAndActiveTimeWindowSelection() {
+        // Empty task list in Free mode should give constructive prompt, not "all done"
+        val st = MinhState(nowMinutes = 8 * 60 + 30, spentTodayVnd = 38_000L, dailyBudgetLimitVnd = 80_000L)
+        val (freeTitle, _) = MinhDecisionEngine.computeBestStepNow(8 * 60 + 30, emptyList(), st)
+        assertTrue(freeTitle.contains("Tự do"))
+
+        // At 08:30, a task at 08:45 should be chosen over an old missed 06:00 task
+        val tasks = listOf(
+            DisciplineTask(timeLabel = "06:00 - 06:15", title = "Tập thể dục"),
+            DisciplineTask(timeLabel = "08:45", title = "Giặt đồ")
+        )
+        val (bestTitle, _) = MinhDecisionEngine.computeBestStepNow(8 * 60 + 30, tasks, st)
+        assertTrue("Expected 08:45 task at 08:30, got: $bestTitle", bestTitle.contains("Giặt đồ"))
+
+        // Typo semicolon in timeLabel like "8;09" should still parse cleanly
+        assertEquals(8 * 60 + 9, MinhDecisionEngine.parseFirstMinutes("8;09"))
+    }
 }

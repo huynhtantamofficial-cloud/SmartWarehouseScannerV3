@@ -129,6 +129,13 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
     var showTitlesDialog by remember { mutableStateOf(false) }
     var showHistoryDays by remember { mutableStateOf(false) }
     var showRemindersDialog by remember { mutableStateOf(false) }
+    var showSaveTemplateDialog by remember { mutableStateOf(false) }
+    var quickInputTxt by remember { mutableStateOf("") }
+    val recentTaskTitles = remember(storeVer) { DailyDisciplineStore.loadRecentTaskTitles(ctx) }
+    val customTemplates = remember(storeVer) { DailyDisciplineStore.loadCustomTemplates(ctx) }
+    val quickSuggestions = remember(quickInputTxt, recentTaskTitles) {
+        MinhDecisionEngine.suggestTasksLikeExcel(quickInputTxt, recentTaskTitles, maxResults = 6)
+    }
     var showAlertBanner by remember(prog.lastAlertHeadline) { mutableStateOf(prog.lastAlertHeadline.isNotBlank()) }
     var undoState by remember { mutableStateOf<Pair<DisciplineTask, Int>?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
@@ -192,6 +199,32 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         }
     }
 
+    fun quickLogTask(rawTitle: String, markDoneNow: Boolean) {
+        val clean = rawTitle.trim()
+        if (clean.isEmpty()) return
+        val nowLbl = ship32Fmt(System.currentTimeMillis(), "HH:mm")
+        val cat = MinhDecisionEngine.inferCategoryForTitle(clean)
+        val newTask = DisciplineTask(
+            timeLabel = nowLbl,
+            title = clean,
+            category = cat,
+            isDone = markDoneNow,
+            signedAtLabel = if (markDoneNow) nowLbl else "",
+            isModified = true
+        )
+        val nextTasks = MinhDecisionEngine.sortTasksChronologically(plan.tasks + newTask)
+        updatePlan(plan.copy(tasks = nextTasks))
+        DailyDisciplineStore.rememberTaskTitle(ctx, clean)
+        if (markDoneNow) {
+            val xpVal = MinhDecisionEngine.xpForTask(newTask)
+            MinhProgressStore.recordTaskSigned(ctx, plan.dayKey, newTask, nextTasks.count { it.isDone }, nextTasks.size)
+            notice = "✓ Đã ký xong lúc $nowLbl: '$clean' (+$xpVal XP)"
+        } else {
+            notice = "+ Đã thêm dự kiến ($nowLbl): '$clean'"
+        }
+        quickInputTxt = ""
+    }
+
     fun triggerEvent(ev: MinhEvent, useShield: Boolean = false) {
         val st = currentMinhState()
         val res = MinhDecisionEngine.evaluateEvent(st, ev, plan.tasks)
@@ -228,10 +261,10 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     ) {
                         Column(Modifier.weight(1f)) {
                             Text(
-                                if (prog.useMarvelTheme) "Kỷ Luật • Đá Thời Gian 24h" else "Kỷ Luật & Lịch Trình Khoa Học",
+                                "Kỷ Luật",
                                 color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -454,13 +487,34 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             }
                         }
 
-                        // 4. Dải chọn Ca làm thực tế + Tự nhập giờ
+                        // 4. Dải chọn Chế độ Tự do / Mẫu riêng / Ca làm thực tế + Tự nhập giờ
                         item(key = "shift_presets") {
                             Row(
                                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                FilterChip(
+                                    selected = plan.shiftName == DailyDisciplineStore.FREE_MODE_NAME,
+                                    onClick = {
+                                        val fresh = DailyDisciplineStore.generatePresetPlan(DailyDisciplineStore.FREE_MODE_NAME)
+                                        updatePlan(fresh.copy(reflection = plan.reflection))
+                                        notice = "Đã chuyển sang Chế độ Tự do — làm tới đâu ghi tới đó!"
+                                    },
+                                    label = { Text(DailyDisciplineStore.FREE_MODE_NAME, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold) }
+                                )
+                                customTemplates.forEach { tpl ->
+                                    val lbl = "⭐ ${tpl.name}"
+                                    FilterChip(
+                                        selected = plan.shiftName == lbl,
+                                        onClick = {
+                                            val fresh = DailyDisciplineStore.applyCustomTemplate(tpl)
+                                            updatePlan(fresh.copy(reflection = plan.reflection))
+                                            notice = "Đã nạp mẫu riêng: ${tpl.name} (${tpl.tasks.size} việc)"
+                                        },
+                                        label = { Text(lbl, fontSize = 11.sp, fontWeight = FontWeight.Bold) }
+                                    )
+                                }
                                 FilledTonalButton(
                                     onClick = { showCustomShift = true },
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -470,13 +524,13 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                                     Spacer(Modifier.width(4.dp))
                                     Text("Tự nhập giờ", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
-                                DailyDisciplineStore.presetNames().forEach { preset ->
+                                DailyDisciplineStore.presetNames().filter { it != DailyDisciplineStore.FREE_MODE_NAME }.forEach { preset ->
                                     FilterChip(
                                         selected = plan.shiftName == preset,
                                         onClick = {
                                             val fresh = DailyDisciplineStore.generatePresetPlan(preset)
                                             updatePlan(fresh.copy(reflection = plan.reflection))
-                                            notice = "Đã sinh lịch chuẩn xưởng cho: $preset"
+                                            notice = "Đã sinh lịch chuẩn cho: $preset"
                                         },
                                         label = { Text(preset, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                                     )
@@ -484,7 +538,124 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             }
                         }
 
-                        // 5. Thanh tiến độ ngày + Thêm việc + Chu kỳ ngủ
+                        // 4.5. THANH GHI NHANH 1 DÒNG + GỢI Ý TỰ ĐỘNG KIỂU EXCEL ("gi" -> "Giặt đồ")
+                        item(key = "quick_log_excel_card") {
+                            val nowLabelQuick = ship32Fmt(System.currentTimeMillis(), "HH:mm")
+                            Card(
+                                shape = RoundedCornerShape(12.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color(0xFFF1F8E9)),
+                                border = BorderStroke(1.dp, Color(0xFF558B2F)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                        Text("✍️ Làm tới đâu ghi tới đó (Gợi ý thông minh kiểu Excel)", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFF33691E))
+                                        if (plan.tasks.isNotEmpty()) {
+                                            Text(
+                                                "⭐ Lưu mẫu",
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFFE65100),
+                                                modifier = Modifier.clickable { showSaveTemplateDialog = true }.padding(horizontal = 4.dp)
+                                            )
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = quickInputTxt,
+                                        onValueChange = { quickInputTxt = it },
+                                        singleLine = true,
+                                        placeholder = { Text("Gõ việc làm (VD: gi → Giặt đồ, don → Dọn phòng...)", fontSize = 11.5.sp) },
+                                        trailingIcon = {
+                                            if (quickInputTxt.isNotEmpty()) {
+                                                IconButton(onClick = { quickInputTxt = "" }, modifier = Modifier.size(28.dp)) {
+                                                    Icon(Icons.Default.Clear, "Xóa chữ", modifier = Modifier.size(16.dp))
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+
+                                    // Danh sách gợi ý tự động thả xuống ngay khi đang gõ (giống Excel AutoComplete)
+                                    if (quickInputTxt.trim().isNotEmpty() && quickSuggestions.isNotEmpty()) {
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = Color.White,
+                                            border = BorderStroke(0.8.dp, Color(0xFF81C784)),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(Modifier.fillMaxWidth()) {
+                                                quickSuggestions.forEachIndexed { idx, sg ->
+                                                    val sgCat = MinhDecisionEngine.inferCategoryForTitle(sg)
+                                                    val sgXp = MinhDecisionEngine.xpForTask(DisciplineTask(timeLabel = nowLabelQuick, title = sg, category = sgCat))
+                                                    Row(
+                                                        Modifier
+                                                            .fillMaxWidth()
+                                                            .clickable { quickInputTxt = sg }
+                                                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                                                        Arrangement.SpaceBetween,
+                                                        Alignment.CenterVertically
+                                                    ) {
+                                                        Column(Modifier.weight(1f)) {
+                                                            Text("⚡ $sg", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF1B5E20), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                            Text("${sgCat.label} • +$sgXp XP", fontSize = 10.sp, color = Color.Gray)
+                                                        }
+                                                        FilledTonalButton(
+                                                            onClick = { quickLogTask(sg, markDoneNow = true) },
+                                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                            modifier = Modifier.height(26.dp)
+                                                        ) {
+                                                            Text("✓ Xong ngay", fontSize = 10.5.sp, fontWeight = FontWeight.ExtraBold)
+                                                        }
+                                                    }
+                                                    if (idx < quickSuggestions.lastIndex) HorizontalDivider(color = Color(0xFFE8F5E9))
+                                                }
+                                            }
+                                        }
+                                    } else if (quickInputTxt.isEmpty()) {
+                                        // Dải chip việc hay làm 1 chạm khi ô nhập đang trống
+                                        Row(
+                                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            quickSuggestions.forEach { sg ->
+                                                AssistChip(
+                                                    onClick = { quickInputTxt = sg },
+                                                    label = { Text(sg, fontSize = 10.5.sp, maxLines = 1) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 2 nút hành động liền tay: [✓ Xong ngay (HH:mm)] và [+ Dự kiến]
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Button(
+                                            enabled = quickInputTxt.trim().isNotEmpty(),
+                                            onClick = { quickLogTask(quickInputTxt, markDoneNow = true) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF2E7D32)),
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.weight(1.25f).height(36.dp)
+                                        ) {
+                                            Icon(Icons.Default.Check, null, Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("✓ Xong ngay ($nowLabelQuick)", fontSize = 11.5.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                        FilledTonalButton(
+                                            enabled = quickInputTxt.trim().isNotEmpty(),
+                                            onClick = { quickLogTask(quickInputTxt, markDoneNow = false) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.weight(0.95f).height(36.dp)
+                                        ) {
+                                            Icon(Icons.Default.Add, null, Modifier.size(15.dp))
+                                            Spacer(Modifier.width(3.dp))
+                                            Text("+ Dự kiến", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 5. Thanh tiến độ ngày + Thêm giờ riêng + Chu kỳ ngủ
                         item(key = "progress_bar") {
                             Card(
                                 shape = RoundedCornerShape(10.dp),
@@ -494,15 +665,21 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             ) {
                                 Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-                                        Text("Checklist hôm nay: $doneCount/$totalCount ($pct%)", fontWeight = FontWeight.ExtraBold, fontSize = 13.sp, color = Color(0xFF004D40))
+                                        Text(
+                                            if (totalCount == 0) "Chưa ghi việc nào hôm nay (Tự do)"
+                                            else "Hôm nay: $doneCount/$totalCount việc ($pct%)",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.5.sp,
+                                            color = Color(0xFF004D40)
+                                        )
                                         FilledTonalButton(
                                             onClick = { showAddTask = true },
-                                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 0.dp),
-                                            modifier = Modifier.height(28.dp)
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(27.dp)
                                         ) {
                                             Icon(Icons.Default.Add, null, Modifier.size(14.dp))
                                             Spacer(Modifier.width(3.dp))
-                                            Text("Thêm việc", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                            Text("Đặt giờ riêng", fontSize = 10.5.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                     LinearProgressIndicator(
@@ -768,18 +945,43 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // ---- Dialog: Thêm việc phát sinh ----
+    // ---- Dialog: Đặt giờ riêng (kèm gợi ý Excel) ----
     if (showAddTask) {
         var tTime by remember { mutableStateOf(ship32Fmt(System.currentTimeMillis(), "HH:mm")) }
         var tTitle by remember { mutableStateOf("") }
         var tCat by remember { mutableStateOf(DisciplineCategory.HEALTH) }
+        val dlgSuggestions = remember(tTitle, recentTaskTitles) {
+            MinhDecisionEngine.suggestTasksLikeExcel(tTitle, recentTaskTitles, maxResults = 4)
+        }
         AlertDialog(
             onDismissRequest = { showAddTask = false },
-            title = { Text("Thêm việc hôm nay", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Thêm việc có khung giờ riêng", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = tTime, onValueChange = { tTime = it }, label = { Text("Khung giờ (VD: 19:00)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(value = tTitle, onValueChange = { tTitle = it }, label = { Text("Nội dung công việc") }, maxLines = 2, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(
+                        value = tTitle,
+                        onValueChange = {
+                            tTitle = it
+                            if (it.trim().length >= 2) tCat = MinhDecisionEngine.inferCategoryForTitle(it)
+                        },
+                        label = { Text("Nội dung công việc (gõ chữ đầu để gợi ý)") },
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (dlgSuggestions.isNotEmpty()) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            dlgSuggestions.forEach { sg ->
+                                AssistChip(
+                                    onClick = {
+                                        tTitle = sg
+                                        tCat = MinhDecisionEngine.inferCategoryForTitle(sg)
+                                    },
+                                    label = { Text("⚡ $sg", fontSize = 10.5.sp) }
+                                )
+                            }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         DisciplineCategory.values().forEach { c ->
                             FilterChip(selected = tCat == c, onClick = { tCat = c }, label = { Text(c.label, fontSize = 11.sp) })
@@ -792,12 +994,63 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                     enabled = tTitle.trim().isNotEmpty(),
                     onClick = {
                         val added = DisciplineTask(timeLabel = tTime.trim().ifBlank { "--:--" }, title = tTitle.trim(), category = tCat, isModified = true)
-                        updatePlan(plan.copy(tasks = plan.tasks + added))
+                        val sorted = MinhDecisionEngine.sortTasksChronologically(plan.tasks + added)
+                        updatePlan(plan.copy(tasks = sorted))
+                        DailyDisciplineStore.rememberTaskTitle(ctx, tTitle.trim())
                         showAddTask = false
                     }
                 ) { Text("Thêm") }
             },
             dismissButton = { TextButton(onClick = { showAddTask = false }) { Text("Hủy") } }
+        )
+    }
+
+    // ---- Dialog: ⭐ Lưu hôm nay thành Mẫu riêng & Quản lý Mẫu riêng ----
+    if (showSaveTemplateDialog) {
+        var tplName by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showSaveTemplateDialog = false },
+            title = { Text("⭐ Lưu thành Mẫu riêng của bạn", fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Color(0xFFE65100)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Lưu danh sách ${plan.tasks.size} việc hôm nay thành 1 nút mẫu để những ngày sau bấm 1 chạm là dùng lại.", fontSize = 11.5.sp)
+                    OutlinedTextField(
+                        value = tplName,
+                        onValueChange = { tplName = it },
+                        singleLine = true,
+                        label = { Text("Tên mẫu (VD: Ngày dọn nhà, Ca xưởng mới...)", fontSize = 11.sp) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    if (customTemplates.isNotEmpty()) {
+                        HorizontalDivider()
+                        Text("Mẫu riêng đã lưu (${customTemplates.size}):", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        customTemplates.forEach { tpl ->
+                            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                Text("⭐ ${tpl.name} (${tpl.tasks.size} việc)", fontSize = 11.5.sp, modifier = Modifier.weight(1f))
+                                IconButton(
+                                    onClick = { DailyDisciplineStore.deleteCustomTemplate(ctx, tpl.name) },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, "Xóa mẫu", tint = Color(0xFFE53935), modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = tplName.trim().isNotEmpty() && plan.tasks.isNotEmpty(),
+                    onClick = {
+                        if (DailyDisciplineStore.saveTodayAsTemplate(ctx, tplName.trim(), plan)) {
+                            notice = "⭐ Đã lưu mẫu riêng: '${tplName.trim()}'!"
+                        }
+                        showSaveTemplateDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFE65100))
+                ) { Text("Lưu mẫu") }
+            },
+            dismissButton = { TextButton(onClick = { showSaveTemplateDialog = false }) { Text("Đóng") } }
         )
     }
 
@@ -841,8 +1094,9 @@ fun DailyDisciplineDialog(onDismiss: () -> Unit) {
                             signedAtLabel = if (markDone) (target.signedAtLabel.ifBlank { nowLbl }) else "",
                             isModified = true
                         )
-                        val nextTasks = plan.tasks.map { if (it.id == target.id) updatedTask else it }
+                        val nextTasks = MinhDecisionEngine.sortTasksChronologically(plan.tasks.map { if (it.id == target.id) updatedTask else it })
                         updatePlan(plan.copy(tasks = nextTasks))
+                        DailyDisciplineStore.rememberTaskTitle(ctx, tTitle.trim())
                         if (markDone) {
                             MinhProgressStore.recordTaskSigned(ctx, plan.dayKey, updatedTask, nextTasks.count { it.isDone }, nextTasks.size)
                         }

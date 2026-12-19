@@ -37,6 +37,12 @@ data class DisciplineHealthReport(
     val deletedCount: Int
 )
 
+
+data class SavedDisciplineTemplate(
+    val name: String,
+    val tasks: List<DisciplineTask>
+)
+
 object DailyDisciplineStore {
     private val dbLock = Any()
     private val _version = MutableStateFlow(0)
@@ -46,7 +52,13 @@ object DailyDisciplineStore {
 
     fun fmtMin(totalMin: Int): String = MinhDecisionEngine.fmtMin(totalMin)
 
+    const val FREE_MODE_NAME = "✍️ Tự do (Trống)"
+
+    private fun customTasksFile(ctx: Context) = File(ctx.filesDir, "discipline_custom_tasks.json")
+    private fun customTemplatesFile(ctx: Context) = File(ctx.filesDir, "discipline_custom_templates.json")
+
     fun presetNames(): List<String> = listOf(
+        FREE_MODE_NAME,
         "Xưởng 07:30–17:30",
         "Xưởng TC 07:30–20:00",
         "Ca 1 (06-14h)",
@@ -61,6 +73,7 @@ object DailyDisciplineStore {
         val dk = DailyDiaryStore.formatDayKey(nowMs)
         val dl = ship32Fmt(nowMs, "dd/MM/yyyy")
         val tasks = when (presetName) {
+            FREE_MODE_NAME -> emptyList()
             "Xưởng 07:30–17:30" -> MinhDecisionEngine.buildFactoryTasks(
                 FactoryShiftConfig(startHour = 7, startMin = 30, normalEndHour = 17, normalEndMin = 30, hasOvertime = false)
             )
@@ -273,7 +286,7 @@ object DailyDisciplineStore {
         val all = loadAll(ctx)
         val existing = all.firstOrNull { it.dayKey == todayKey }
         if (existing != null) return existing
-        val created = generatePresetPlan("Ngày nghỉ")
+        val created = generatePresetPlan(FREE_MODE_NAME)
         saveAll(ctx, listOf(created) + all)
         return created
     }
@@ -451,6 +464,133 @@ object DailyDisciplineStore {
             out.writeText(text, Charsets.UTF_8)
             out.absolutePath
         }
+    }
+
+
+    fun loadRecentTaskTitles(ctx: Context): List<String> = synchronized(dbLock) {
+        runCatching {
+            val f = customTasksFile(ctx)
+            if (!f.exists()) return emptyList()
+            val arr = JSONArray(f.readText())
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().ifBlank { null } }
+        }.getOrDefault(emptyList())
+    }
+
+    fun rememberTaskTitle(ctx: Context, title: String) {
+        val clean = title.trim()
+        if (clean.length < 2) return
+        synchronized(dbLock) {
+            val cur = runCatching {
+                val f = customTasksFile(ctx)
+                if (!f.exists()) emptyList()
+                else {
+                    val arr = JSONArray(f.readText())
+                    (0 until arr.length()).mapNotNull { arr.optString(it).trim().ifBlank { null } }
+                }
+            }.getOrDefault(emptyList())
+            val next = (listOf(clean) + cur.filterNot { it.equals(clean, ignoreCase = true) }).take(60)
+            customTasksFile(ctx).writeText(JSONArray(next).toString())
+        }
+        _version.value = _version.value + 1
+    }
+
+    fun loadCustomTemplates(ctx: Context): List<SavedDisciplineTemplate> = synchronized(dbLock) {
+        runCatching {
+            val f = customTemplatesFile(ctx)
+            if (!f.exists()) return emptyList()
+            val arr = JSONArray(f.readText())
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val name = o.optString("name", "").trim()
+                if (name.isBlank()) return@mapNotNull null
+                val tArr = o.optJSONArray("tasks") ?: JSONArray()
+                val tasks = (0 until tArr.length()).map { j ->
+                    val to = tArr.getJSONObject(j)
+                    val cat = runCatching { DisciplineCategory.valueOf(to.optString("category", "HEALTH")) }
+                        .getOrDefault(DisciplineCategory.HEALTH)
+                    DisciplineTask(
+                        timeLabel = to.optString("timeLabel", ""),
+                        title = to.optString("title", ""),
+                        category = cat
+                    )
+                }
+                SavedDisciplineTemplate(name = name, tasks = tasks)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveTodayAsTemplate(ctx: Context, templateName: String, plan: DisciplineDayPlan): Boolean {
+        val cleanName = templateName.trim()
+        if (cleanName.isBlank() || plan.tasks.isEmpty()) return false
+        val tpl = SavedDisciplineTemplate(
+            name = cleanName,
+            tasks = plan.tasks.map { t ->
+                DisciplineTask(timeLabel = t.timeLabel, title = t.title, category = t.category)
+            }
+        )
+        synchronized(dbLock) {
+            val cur = runCatching {
+                val f = customTemplatesFile(ctx)
+                if (!f.exists()) emptyList()
+                else {
+                    val arr = JSONArray(f.readText())
+                    (0 until arr.length()).mapNotNull { i ->
+                        val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val nm = o.optString("name", "").trim()
+                        if (nm.isBlank() || nm.equals(cleanName, ignoreCase = true)) return@mapNotNull null
+                        val tArr = o.optJSONArray("tasks") ?: JSONArray()
+                        val ts = (0 until tArr.length()).map { j ->
+                            val to = tArr.getJSONObject(j)
+                            val cat = runCatching { DisciplineCategory.valueOf(to.optString("category", "HEALTH")) }.getOrDefault(DisciplineCategory.HEALTH)
+                            DisciplineTask(timeLabel = to.optString("timeLabel", ""), title = to.optString("title", ""), category = cat)
+                        }
+                        SavedDisciplineTemplate(nm, ts)
+                    }
+                }
+            }.getOrDefault(emptyList())
+            val next = (listOf(tpl) + cur).take(15)
+            val arr = JSONArray()
+            next.forEach { item ->
+                val tArr = JSONArray()
+                item.tasks.forEach { t ->
+                    tArr.put(JSONObject().put("timeLabel", t.timeLabel).put("title", t.title).put("category", t.category.name))
+                }
+                arr.put(JSONObject().put("name", item.name).put("tasks", tArr))
+            }
+            customTemplatesFile(ctx).writeText(arr.toString())
+        }
+        _version.value = _version.value + 1
+        return true
+    }
+
+    fun deleteCustomTemplate(ctx: Context, templateName: String) {
+        val next = loadCustomTemplates(ctx).filterNot { it.name.equals(templateName, ignoreCase = true) }
+        synchronized(dbLock) {
+            val arr = JSONArray()
+            next.forEach { item ->
+                val tArr = JSONArray()
+                item.tasks.forEach { t ->
+                    tArr.put(JSONObject().put("timeLabel", t.timeLabel).put("title", t.title).put("category", t.category.name))
+                }
+                arr.put(JSONObject().put("name", item.name).put("tasks", tArr))
+            }
+            customTemplatesFile(ctx).writeText(arr.toString())
+        }
+        _version.value = _version.value + 1
+    }
+
+    fun applyCustomTemplate(tpl: SavedDisciplineTemplate, nowMs: Long = System.currentTimeMillis()): DisciplineDayPlan {
+        val dk = DailyDiaryStore.formatDayKey(nowMs)
+        val dl = ship32Fmt(nowMs, "dd/MM/yyyy")
+        return DisciplineDayPlan(
+            dayKey = dk,
+            dateLabel = dl,
+            shiftName = "⭐ ${tpl.name}",
+            sleepHoursTarget = 7.5f,
+            tasks = tpl.tasks.map { t ->
+                DisciplineTask(timeLabel = t.timeLabel, title = t.title, category = t.category)
+            }
+        )
     }
 
     fun bumpVersion() {

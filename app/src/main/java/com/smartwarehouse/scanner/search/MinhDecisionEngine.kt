@@ -1,5 +1,6 @@
 package com.smartwarehouse.scanner.search
 
+import java.text.Normalizer
 import java.util.UUID
 import kotlin.math.abs
 import kotlin.math.max
@@ -307,7 +308,7 @@ object MinhDecisionEngine {
     }
 
     fun parseFirstMinutes(timeLabel: String): Int? {
-        val m = Regex("(\\d{1,2}):(\\d{2})").find(timeLabel) ?: return null
+        val m = Regex("(\\d{1,2})[:;](\\d{2})").find(timeLabel) ?: return null
         val h = m.groupValues[1].toIntOrNull() ?: return null
         val minVal = m.groupValues[2].toIntOrNull() ?: return null
         if (h !in 0..23 || minVal !in 0..59) return null
@@ -691,23 +692,65 @@ object MinhDecisionEngine {
     }
 
     fun computeBestStepNow(nowMinutes: Int, tasks: List<DisciplineTask>, state: MinhState): Pair<String, String> {
-        val pending = tasks.filter { !it.isDone }
-        if (pending.isEmpty()) {
-            return "🎉 Đã hoàn thành sạch checklist hôm nay!" to "Bấm Tổng kết để xem vinh danh & xuất báo cáo ngày."
-        }
         val remaining = state.dailyBudgetLimitVnd - state.spentTodayVnd
+        val pending = tasks.filter { !it.isDone }
+
+        if (tasks.isEmpty()) {
+            if (remaining < 0L) {
+                return "Khóa ví ngay (vượt ${formatVnd(-remaining)}) • Ghi việc đang làm ở dưới" to
+                    "Hôm nay đã vượt hạn mức ${formatVnd(state.dailyBudgetLimitVnd)} — tránh mua thêm đồ ăn vặt hay đồ uống."
+            }
+            return when {
+                nowMinutes < 11 * 60 -> "✍️ Chế độ Tự do: Làm tới đâu ghi tới đó!" to
+                    "Gõ việc vừa làm vào ô bên dưới (VD: gõ 'gi' → Giặt đồ) rồi bấm '✓ Xong ngay' để nhận XP."
+                nowMinutes < 18 * 60 -> "✍️ Ghi nhanh việc buổi chiều để giữ nhịp" to
+                    "Gõ việc đang làm hoặc chọn 1 nút gợi ý nhanh — làm tới đâu tích XP tới đó, không bị gò bó."
+                nowMinutes < 21 * 60 + 30 -> "🌆 Buổi tối: Ghi nốt việc hôm nay & giữ phòng gọn 3 phút" to
+                    "Còn ${formatVnd(remaining)} trong hạn mức ngày — chuẩn bị bấm Tổng kết chốt tiền dư vào quỹ!"
+                else -> "🌙 Sắp tới giờ ngủ chuẩn 5 chu kỳ (7.5 tiếng)" to
+                    "Bấm Tổng kết chốt điểm hôm nay rồi tắt màn hình đi ngủ sớm để mai dậy khỏe!"
+            }
+        }
+
+        if (pending.isEmpty()) {
+            if (remaining < 0L) {
+                return "✓ Đã ký ${tasks.size} việc • Khóa ví ngay (vượt ${formatVnd(-remaining)})" to
+                    "Không mua thêm gì từ giờ tới tối; bấm Tổng kết để lưu báo cáo ngày."
+            }
+            val lastSigned = tasks.lastOrNull { it.isDone }
+            val lastInfo = if (lastSigned != null && lastSigned.signedAtLabel.isNotBlank()) {
+                "Việc gần nhất lúc ${lastSigned.signedAtLabel}: ${lastSigned.title}."
+            } else {
+                "Tiếp tục gõ việc mới khi bạn làm xong hoặc bấm Tổng kết cuối ngày."
+            }
+            return if (nowMinutes >= 21 * 60 + 30) {
+                "🌙 Đã ký ${tasks.size} việc — Tới giờ Tổng kết & Ngủ 5 chu kỳ" to lastInfo
+            } else {
+                "✓ Đã ký xong ${tasks.size} việc hôm nay — Làm tiếp ghi tiếp!" to lastInfo
+            }
+        }
+
         if (remaining < 0L) {
             val over = -remaining
             return "Khóa ví ngay (vượt ${formatVnd(over)}) • Làm tiếp: ${pending.first().title}" to
                 "Hôm nay đã vượt hạn mức ${formatVnd(state.dailyBudgetLimitVnd)} — không mua thêm đồ uống/ăn vặt tối nay."
         }
+
         val timed = pending.mapNotNull { t -> parseFirstMinutes(t.timeLabel)?.let { it to t } }
-        val chosen = timed
-            .filter { it.first <= nowMinutes + 60 }
+        // Ưu tiên việc gần giờ hiện tại nhất (trong vùng [now-45p .. now+90p]), tránh bị kẹt ở việc quá khứ xa (VD 06:00 khi đang 08:30)
+        val activeWindow = timed
+            .filter { it.first in (nowMinutes - 45)..(nowMinutes + 90) }
+            .minByOrNull { kotlin.math.abs(it.first - nowMinutes) }
+            ?.second
+        val nextUpcoming = timed
+            .filter { it.first > nowMinutes + 90 }
             .minByOrNull { it.first }
             ?.second
-            ?: timed.minByOrNull { min((it.first - nowMinutes + 1440) % 1440, (nowMinutes - it.first + 1440) % 1440) }?.second
-            ?: pending.first()
+        val recentOverdue = timed
+            .filter { it.first < nowMinutes - 45 }
+            .maxByOrNull { it.first }
+            ?.second
+        val chosen = activeWindow ?: nextUpcoming ?: recentOverdue ?: pending.first()
 
         val reason = when (chosen.category) {
             DisciplineCategory.SLEEP -> "Bảo vệ đủ chu kỳ 90p giúp sáng mai dậy tỉnh táo, không thèm đồ ngọt/bia."
@@ -739,5 +782,117 @@ object MinhDecisionEngine {
         }
 
         return ExpenseReasonAnalysis()
+    }
+
+    val DEFAULT_TASK_SUGGESTIONS: List<String> = listOf(
+        "Giặt đồ",
+        "Phơi đồ",
+        "Gấp quần áo",
+        "Dọn phòng gọn gàng",
+        "Cất dép & bỏ đồ bẩn vào sọt",
+        "Đổ rác sạch sẽ",
+        "Đánh răng, rửa mặt, uống nước ấm",
+        "Tập thể dục giãn cơ 15p",
+        "Đi bộ / vận động 20p",
+        "Chuẩn bị bình nước lọc mang theo",
+        "Mua đồ ăn sáng (≤35k)",
+        "Ăn sáng",
+        "Ăn trưa đủ chất",
+        "Ăn tối lành mạnh (≤35k)",
+        "Tắm rửa thư giãn",
+        "Đi làm / Bấm thẻ đúng giờ",
+        "Tăng ca",
+        "Tìm việc / Nộp hồ sơ",
+        "Đi phỏng vấn",
+        "Đổ xăng / Kiểm tra xe",
+        "Chợp mắt 20p phục hồi",
+        "Giải trí (Game / TikTok / Phim)",
+        "Học thêm kỹ năng / Đọc sách",
+        "Gửi tiền báo hiếu cha mẹ",
+        "Ghi chép chi tiêu trong ngày",
+        "Tắt điện thoại & đi ngủ đủ 5 chu kỳ (7.5h)"
+    )
+
+    fun stripVietnameseDiacritics(raw: String): String {
+        val replaced = raw.lowercase()
+            .replace('đ', 'd')
+            .replace('Đ', 'd')
+        val normalized = Normalizer.normalize(replaced, Normalizer.Form.NFD)
+        return normalized.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun normalizeTypoVariants(asciiLower: String): String {
+        // Hỗ trợ các lỗi gõ quen tay phổ biến tiếng Việt (VD: "giac" -> "giat", "dọn" -> "don")
+        return asciiLower
+            .replace("giac", "giat")
+            .replace("giak", "giat")
+    }
+
+    fun inferCategoryForTitle(title: String): DisciplineCategory {
+        val norm = stripVietnameseDiacritics(title)
+        return when {
+            listOf("ngu", "chop mat", "chu ky", "tat dien thoai").any { norm.contains(it) } -> DisciplineCategory.SLEEP
+            listOf("di lam", "bam the", "tang ca", "lam viec", "ca sang", "ca chieu", "ca dem", "tim viec", "phong van", "nop ho so").any { norm.contains(it) } -> DisciplineCategory.WORK
+            listOf("game", "tiktok", "xem phim", "giai tri", "choi", "cafe ban be").any { norm.contains(it) } -> DisciplineCategory.FUN
+            else -> DisciplineCategory.HEALTH
+        }
+    }
+
+    /**
+     * Gợi ý tự động giống Excel: ưu tiên các việc người dùng đã từng nhập + kho mặc định,
+     * tìm khớp cả có dấu, không dấu và lỗi gõ nhanh (VD: gõ "gi" hoặc "giac" -> "Giặt đồ").
+     */
+    fun suggestTasksLikeExcel(
+        query: String,
+        userHistory: List<String>,
+        maxResults: Int = 6
+    ): List<String> {
+        val seen = LinkedHashSet<String>()
+        val pool = mutableListOf<Pair<String, Boolean>>() // title to isFromHistory
+        userHistory.forEach { raw ->
+            val t = raw.trim()
+            if (t.isNotEmpty() && seen.add(t.lowercase())) pool += (t to true)
+        }
+        DEFAULT_TASK_SUGGESTIONS.forEach { raw ->
+            val t = raw.trim()
+            if (t.isNotEmpty() && seen.add(t.lowercase())) pool += (t to false)
+        }
+
+        val qClean = stripVietnameseDiacritics(query)
+        if (qClean.isEmpty()) {
+            return pool.take(maxResults).map { it.first }
+        }
+        val qFuzzy = normalizeTypoVariants(qClean)
+
+        data class Scored(val title: String, val score: Int, val orderIdx: Int)
+        val scored = pool.mapIndexedNotNull { idx, (title, isHist) ->
+            val normTitle = stripVietnameseDiacritics(title)
+            val fuzzyTitle = normalizeTypoVariants(normTitle)
+            val words = normTitle.split(" ")
+            val fuzzyWords = fuzzyTitle.split(" ")
+
+            val baseScore = when {
+                normTitle == qClean || fuzzyTitle == qFuzzy -> 100
+                normTitle.startsWith(qClean) || fuzzyTitle.startsWith(qFuzzy) -> 90
+                words.any { it.startsWith(qClean) } || fuzzyWords.any { it.startsWith(qFuzzy) } -> 75
+                normTitle.contains(qClean) || fuzzyTitle.contains(qFuzzy) -> 60
+                else -> 0
+            }
+            if (baseScore == 0) null
+            else Scored(title, baseScore + if (isHist) 12 else 0, idx)
+        }
+
+        return scored
+            .sortedWith(compareByDescending<Scored> { it.score }.thenBy { it.orderIdx })
+            .take(maxResults)
+            .map { it.title }
+    }
+
+    fun sortTasksChronologically(tasks: List<DisciplineTask>): List<DisciplineTask> {
+        return tasks.withIndex()
+            .sortedWith(compareBy<IndexedValue<DisciplineTask>> { parseFirstMinutes(it.value.timeLabel) ?: Int.MAX_VALUE }.thenBy { it.index })
+            .map { it.value }
     }
 }
