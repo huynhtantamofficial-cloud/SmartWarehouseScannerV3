@@ -44,6 +44,7 @@ object PersonalBackupManager {
         "app_feature_settings_prefs",
         "personal_expense_prefs",
         "daily_diary_prefs",
+        GrabTikTokStore.PREF_NAME,
         DisciplineReminderManager.PREF_NAME
     )
 
