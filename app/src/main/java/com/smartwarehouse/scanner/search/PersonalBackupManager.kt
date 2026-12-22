@@ -31,6 +31,8 @@ object PersonalBackupManager {
 
     private val CORE_FILES = listOf(
         "grab_tiktok_db.json",
+        "grab_gps_tracks.json",
+        "grab_fuel_logs.json",
         "clean_planner_db.json",
         "daily_discipline_db.json",
         "discipline_custom_tasks.json",
@@ -208,6 +210,7 @@ object PersonalBackupManager {
         }
         // Làm mới tức thời toàn bộ giao diện & hẹn lại thông báo
         GrabTikTokStore.bumpVersion()
+        GrabGpsFuelStore.bumpVersion()
         CleanTaskPlannerStore.bumpVersion()
         DailyDisciplineStore.bumpVersion()
         MinhProgressStore.bumpVersion()

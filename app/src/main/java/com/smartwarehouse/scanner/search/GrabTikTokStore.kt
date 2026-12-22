@@ -547,13 +547,25 @@ object GrabTikTokStore {
                 canvas.drawText(metaLine, w / 2f, metaY, metaPaint)
             }
 
-            if (stats.highestOrderVnd > 0L) {
+            val gpsTrack = GrabGpsFuelStore.getDayTrack(ctx, dayKey)
+            val gpsKm = gpsTrack.totalKm()
+            val fuelEff = GrabGpsFuelStore.getEfficiencySummary(ctx, dayKey)
+            val subLineText = when {
+                gpsKm > 0.05 -> {
+                    val estCost = fuelEff.totalEstimatedCostTodayVnd()
+                    "🛵 GPS thực tế: ${GrabGpsFuelLogic.formatKm(gpsKm)}  •  Xăng/xe ~${MinhDecisionEngine.formatVnd(estCost)}"
+                }
+                stats.highestOrderVnd > 0L -> "Đơn cao nhất hôm nay: +${MinhDecisionEngine.formatVnd(stats.highestOrderVnd)}"
+                else -> ""
+            }
+            if (subLineText.isNotBlank()) {
                 val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = 0xFF80CBC4.toInt()
-                    textSize = 30f
+                    textSize = 31f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     textAlign = Paint.Align.CENTER
                 }
-                canvas.drawText("Đơn cao nhất hôm nay: +${MinhDecisionEngine.formatVnd(stats.highestOrderVnd)}", w / 2f, metaY + 48f, hiPaint)
+                canvas.drawText(subLineText, w / 2f, metaY + 50f, hiPaint)
             }
 
             // 7. Câu chốt động lực dưới cùng
@@ -588,6 +600,11 @@ object GrabTikTokStore {
             appendLine("➕ Thu nhập: +${MinhDecisionEngine.formatVnd(stats.totalIncomeVnd)}")
             appendLine("➖ Chi tiêu: -${MinhDecisionEngine.formatVnd(stats.totalExpenseVnd)}")
             appendLine("💰 Thực nhận: ${MinhDecisionEngine.formatSignedVnd(stats.netVnd)}" + if (prefs.dailyTargetVnd > 0L) " (Đạt $pct% mục tiêu ${MinhDecisionEngine.formatVnd(prefs.dailyTargetVnd)})" else "")
+            val gpsKm = GrabGpsFuelStore.getDayTrack(ctx, dayKey).totalKm()
+            if (gpsKm > 0.05) {
+                val eff = GrabGpsFuelStore.getEfficiencySummary(ctx, dayKey)
+                appendLine("🛵 Quãng đường GPS: ${GrabGpsFuelLogic.formatKm(gpsKm)} (chi phí xăng/xe ~${MinhDecisionEngine.formatVnd(eff.totalEstimatedCostTodayVnd())})")
+            }
             if (stats.expenseItems.isNotEmpty()) {
                 val expBrief = stats.expenseItems.joinToString(", ") { "${it.caption.ifBlank { "Chi" }} ${MinhDecisionEngine.formatVnd(it.amountVnd)}" }
                 appendLine("📋 Đã chi: $expBrief")
@@ -608,7 +625,8 @@ object GrabTikTokStore {
         val dayKeys = days.map { it.dayKey }.toSet()
         val weekRecords = loadAll(ctx).filter { it.dayKey in dayKeys }
 
-        val bytes = GrabTikTokXlsxExporter.buildWeeklyWorkbookBytes(anchorMs, weekRecords)
+        val kmMap = GrabGpsFuelStore.getAllDayKmMap(ctx)
+        val bytes = GrabTikTokXlsxExporter.buildWeeklyWorkbookBytes(anchorMs, weekRecords, kmMap)
         val fileName = "Grab_Tuan${weekNum}_${isoYear}.xlsx"
 
         val cacheDir = File(ctx.cacheDir, "grab_excel_exports").apply { mkdirs() }

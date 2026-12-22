@@ -3,7 +3,9 @@ package com.smartwarehouse.scanner.ui.search
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.Manifest
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
@@ -67,6 +69,8 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val ver by GrabTikTokStore.version.collectAsState()
+    val gpsVer by GrabGpsFuelStore.version.collectAsState()
+    val isGpsTracking by GrabGpsFuelStore.isTrackingRunning.collectAsState()
 
     var weekOffset by remember { mutableIntStateOf(0) }
     val anchorMs = remember(weekOffset) {
@@ -109,8 +113,38 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
     var editingRecord by remember { mutableStateOf<GrabTripRecord?>(null) }
     var showExcelDialog by remember { mutableStateOf(false) }
     var showTargetAndMottoDialog by remember { mutableStateOf(false) }
+    var showFuelGpsDialog by remember { mutableStateOf(false) }
     var generatingSummary by remember { mutableStateOf(false) }
     var notice by remember { mutableStateOf<String?>(null) }
+
+    val activeDayTrack = remember(gpsVer, activeDayKey) { GrabGpsFuelStore.getDayTrack(ctx, activeDayKey) }
+    val activeFuelEff = remember(gpsVer, activeDayKey) { GrabGpsFuelStore.getEfficiencySummary(ctx, activeDayKey) }
+
+    val gpsPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val grantedLoc = res[Manifest.permission.ACCESS_FINE_LOCATION] == true || res[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        if (grantedLoc || GrabGpsTrackingService.hasLocationPermission(ctx)) {
+            GrabGpsTrackingService.start(ctx)
+            notice = "🛰️ Đã bật đo km GPS chạy ngầm theo đường đi thực tế!"
+        } else {
+            notice = "Chưa cấp quyền Vị trí (GPS) nên chưa thể đo km chạy ngầm."
+        }
+    }
+
+    fun toggleGpsTracking(enable: Boolean) {
+        if (!enable) {
+            GrabGpsTrackingService.stop(ctx)
+            notice = "Đã tắt đo km GPS chạy ngầm."
+            return
+        }
+        val perms = mutableListOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        if (Build.VERSION.SDK_INT >= 33) perms += "android.permission.POST_NOTIFICATIONS"
+        if (GrabGpsTrackingService.hasLocationPermission(ctx) && DisciplineReminderManager.hasNotificationPermission(ctx)) {
+            GrabGpsTrackingService.start(ctx)
+            notice = "🛰️ Đã bật đo km GPS chạy ngầm theo đường đi thực tế!"
+        } else {
+            gpsPermLauncher.launch(perms.toTypedArray())
+        }
+    }
 
     val grabGreen = Color(0xFF00893D)
 
@@ -272,6 +306,49 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                         Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
                                         Text("− Chi tiêu", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 1.5. THẺ GPS ĐO KM CHẠY NGẦM (KIỂU RELIVE) & ĐỔ XĂNG
+                    item(key = "grab_gps_fuel_strip") {
+                        Card(
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
+                            border = BorderStroke(1.dp, if (isGpsTracking) Color(0xFF00893D) else Color(0xFF1565C0)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            if (isGpsTracking) "🛰️ GPS Đang đo ngầm • ${GrabGpsFuelLogic.formatKm(activeDayTrack.totalKm())}"
+                                            else "🛰️ Đo km GPS ngầm • ${GrabGpsFuelLogic.formatKm(activeDayTrack.totalKm())}",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 12.5.sp,
+                                            color = if (isGpsTracking) Color(0xFF006930) else Color(0xFF0D47A1)
+                                        )
+                                        Text(
+                                            "Từ lần đổ xăng: ${GrabGpsFuelLogic.formatKm(activeFuelEff.kmSinceLastFill)} • Xăng/xe hôm nay ~${MinhDecisionEngine.formatVnd(activeFuelEff.totalEstimatedCostTodayVnd())}",
+                                            fontSize = 10.5.sp,
+                                            color = Color(0xFF1565C0)
+                                        )
+                                    }
+                                    Switch(
+                                        checked = isGpsTracking,
+                                        onCheckedChange = { toggleGpsTracking(it) }
+                                    )
+                                }
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Button(
+                                        onClick = { showFuelGpsDialog = true },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0D47A1)),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1f).height(34.dp)
+                                    ) {
+                                        Text("⛽ Đổ xăng • Đo tiêu hao & Lộ trình GPS", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -514,6 +591,15 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (showFuelGpsDialog) {
+        GrabFuelAndGpsDialog(
+            activeDayKey = activeDayKey,
+            activeDateLabel = activeDateStr,
+            onToggleGpsTracking = { toggleGpsTracking(it) },
+            onDismiss = { showFuelGpsDialog = false }
+        )
     }
 
     // ---- Luồng Chụp siêu nhanh & Lồng tiền cộng dồn lên ảnh ----

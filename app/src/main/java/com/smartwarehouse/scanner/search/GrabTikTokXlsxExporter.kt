@@ -107,7 +107,7 @@ object GrabTikTokXlsxExporter {
      * - Cột F: Số ảnh TikTok
      * Bảng tóm tắt đặt ở Cột H–I để Cột A–F sạch hoàn toàn cho công thức SUM(A3:A500).
      */
-    private fun buildDaySheetXml(day: ExpenseWeekDayInfo, records: List<GrabTripRecord>): String {
+    private fun buildDaySheetXml(day: ExpenseWeekDayInfo, records: List<GrabTripRecord>, dayKm: Double = 0.0): String {
         val sorted = records.sortedBy { it.timestampMs }
         val totalInc = sorted.sumOf { it.incomeVnd() }
         val totalExp = sorted.sumOf { it.expenseVnd() }
@@ -134,7 +134,7 @@ object GrabTikTokXlsxExporter {
         // Row 1: Banner
         sb.append("""<row r="1" ht="26" customHeight="1">""")
         sb.append(cellStr("A1", "NHẬT KÝ CHẠY GRAB • ${day.fullDatePrefix}", 1))
-        for (c in listOf("B", "C", "D", "E", "F")) sb.append(cellStr("${c}1", "", 1))
+        for (c in listOf("B", "C", "D", "E", "F", "G")) sb.append(cellStr("${c}1", "", 1))
         sb.append(cellStr("H1", "TỔNG KẾT NGÀY", 1))
         sb.append(cellStr("I1", "", 1))
         sb.append("</row>")
@@ -145,7 +145,9 @@ object GrabTikTokXlsxExporter {
             4 to (cellStr("H4", "Tổng Chi tiêu (-)", 7) + cellFormulaNum("I4", "SUM(B3:B500)", totalExp, 8)),
             5 to (cellStr("H5", "Tổng kết ròng (A - B)", 7) + cellFormulaNum("I5", "I3-I4", net, 9)),
             6 to (cellStr("H6", "Số đơn thu nhập", 7) + cellFormulaNum("I6", "COUNTIF(A3:A500,\">0\")", orderCount, 10)),
-            7 to (cellStr("H7", "Tổng số ảnh TikTok", 7) + cellFormulaNum("I7", "SUM(F3:F500)", photoCount, 10))
+            7 to (cellStr("H7", "Tổng số ảnh TikTok", 7) + cellFormulaNum("I7", "SUM(F3:F500)", photoCount, 10)),
+            8 to (cellStr("H8", "Quãng đường GPS (km)", 7) + cellNum("I8", kotlin.math.round(dayKm * 10.0) / 10.0, 10)),
+            9 to (cellStr("H9", "Thu nhập / km (VNĐ)", 7) + cellFormulaNum("I9", "IF(I8>0,I3/I8,0)", if (dayKm > 0.05) totalInc / dayKm else 0.0, 8))
         )
 
         // Row 2: Column Headers
@@ -160,7 +162,7 @@ object GrabTikTokXlsxExporter {
         sb.append("</row>")
 
         var runningNet = 0L
-        val maxRow = maxOf(7, sorted.size + 2)
+        val maxRow = maxOf(9, sorted.size + 2)
         for (r in 3..maxRow) {
             val idx = r - 3
             sb.append("""<row r="$r" ht="20" customHeight="1">""")
@@ -192,7 +194,8 @@ object GrabTikTokXlsxExporter {
      */
     private fun buildWeeklySummarySheetXml(
         days: List<ExpenseWeekDayInfo>,
-        byDayKey: Map<String, List<GrabTripRecord>>
+        byDayKey: Map<String, List<GrabTripRecord>>,
+        dayKmMap: Map<String, Double> = emptyMap()
     ): String {
         val first = days.first()
         val last = days.last()
@@ -200,6 +203,7 @@ object GrabTikTokXlsxExporter {
         var sumExp = 0L
         var sumOrders = 0
         var sumPhotos = 0
+        var sumKm = 0.0
         var maxDayNet = 0L
 
         val sb = StringBuilder(4096)
@@ -212,6 +216,7 @@ object GrabTikTokXlsxExporter {
         sb.append("""<col min="4" max="4" width="33" customWidth="1"/>""")
         sb.append("""<col min="5" max="5" width="14" customWidth="1"/>""")
         sb.append("""<col min="6" max="6" width="14" customWidth="1"/>""")
+        sb.append("""<col min="7" max="7" width="16" customWidth="1"/>""")
         sb.append("</cols>")
         sb.append("<sheetData>")
 
@@ -227,6 +232,7 @@ object GrabTikTokXlsxExporter {
         sb.append(cellStr("D3", "Ngày (Tuần - Thứ - Ngày/Tháng/Năm)", 2))
         sb.append(cellStr("E3", "Số đơn", 2))
         sb.append(cellStr("F3", "Ảnh TikTok", 2))
+        sb.append(cellStr("G3", "Quãng đường (km)", 2))
         sb.append("</row>")
 
         days.forEachIndexed { idx, day ->
@@ -237,11 +243,13 @@ object GrabTikTokXlsxExporter {
             val net = inc - exp
             val orders = list.count { it.isIncome }
             val photos = list.sumOf { it.photoPaths.size }
+            val km = kotlin.math.round((dayKmMap[day.dayKey] ?: 0.0) * 10.0) / 10.0
 
             sumInc += inc
             sumExp += exp
             sumOrders += orders
             sumPhotos += photos
+            sumKm += km
             if (net > maxDayNet) maxDayNet = net
 
             val ref = "'${day.sheetName.replace("'", "''")}'!"
@@ -252,6 +260,7 @@ object GrabTikTokXlsxExporter {
             sb.append(cellStr("D$r", day.fullDatePrefix, 3))
             sb.append(cellFormulaNum("E$r", "COUNTIF(${ref}A3:A500,\">0\")", orders, 10))
             sb.append(cellFormulaNum("F$r", "SUM(${ref}F3:F500)", photos, 10))
+            sb.append(cellFormulaNum("G$r", "${ref}I8", km, 10))
             sb.append("</row>")
         }
 
@@ -264,6 +273,7 @@ object GrabTikTokXlsxExporter {
         sb.append(cellStr("D11", "TỔNG CỘNG TUẦN ${first.weekNumber}", 7))
         sb.append(cellFormulaNum("E11", "SUM(E4:E10)", sumOrders, 10))
         sb.append(cellFormulaNum("F11", "SUM(F4:F10)", sumPhotos, 10))
+        sb.append(cellFormulaNum("G11", "SUM(G4:G10)", kotlin.math.round(sumKm * 10.0) / 10.0, 10))
         sb.append("</row>")
 
         // Row 13..16: Quick Weekly KPIs
@@ -297,12 +307,12 @@ object GrabTikTokXlsxExporter {
         sb.append("</row>")
 
         sb.append("</sheetData>")
-        sb.append("""<mergeCells count="2"><mergeCell ref="A1:F1"/><mergeCell ref="A13:B13"/></mergeCells>""")
+        sb.append("""<mergeCells count="2"><mergeCell ref="A1:G1"/><mergeCell ref="A13:B13"/></mergeCells>""")
         sb.append("</worksheet>")
         return sb.toString()
     }
 
-    fun buildWeeklyWorkbookBytes(anchorMs: Long, records: List<GrabTripRecord>): ByteArray {
+    fun buildWeeklyWorkbookBytes(anchorMs: Long, records: List<GrabTripRecord>, dayKmMap: Map<String, Double> = emptyMap()): ByteArray {
         val days = WeeklyExpenseXlsxExporter.weekDaysFor(anchorMs)
         val weekNum = days.first().weekNumber
         val summarySheetName = WeeklyExpenseXlsxExporter.sanitizeSheetName("TongKet_Tuan$weekNum")
@@ -363,9 +373,9 @@ object GrabTikTokXlsxExporter {
             )
             put("xl/styles.xml", buildStylesXml())
             days.forEachIndexed { idx, day ->
-                put("xl/worksheets/sheet${idx + 1}.xml", buildDaySheetXml(day, byDayKey[day.dayKey].orEmpty()))
+                put("xl/worksheets/sheet${idx + 1}.xml", buildDaySheetXml(day, byDayKey[day.dayKey].orEmpty(), dayKmMap[day.dayKey] ?: 0.0))
             }
-            put("xl/worksheets/sheet8.xml", buildWeeklySummarySheetXml(days, byDayKey))
+            put("xl/worksheets/sheet8.xml", buildWeeklySummarySheetXml(days, byDayKey, dayKmMap))
         }
         return baos.toByteArray()
     }
