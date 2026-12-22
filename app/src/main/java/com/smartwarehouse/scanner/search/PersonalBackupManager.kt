@@ -30,6 +30,7 @@ object PersonalBackupManager {
     const val PUBLIC_BACKUP_FOLDER = "SmartWarehouseBackup"
 
     private val CORE_FILES = listOf(
+        "grab_tiktok_db.json",
         "clean_planner_db.json",
         "daily_discipline_db.json",
         "discipline_custom_tasks.json",
@@ -124,6 +125,7 @@ object PersonalBackupManager {
             // 3. Optional Diary Photos
             if (includeDiaryPhotos) {
                 putDir("files/daily_diary_photos", File(ctx.filesDir, "daily_diary_photos"))
+                putDir("files/grab_tiktok_photos", File(ctx.filesDir, "grab_tiktok_photos"))
             }
 
             // 4. SharedPreferences exported cleanly as JSON
@@ -204,6 +206,7 @@ object PersonalBackupManager {
             }
         }
         // Làm mới tức thời toàn bộ giao diện & hẹn lại thông báo
+        GrabTikTokStore.bumpVersion()
         CleanTaskPlannerStore.bumpVersion()
         DailyDisciplineStore.bumpVersion()
         MinhProgressStore.bumpVersion()

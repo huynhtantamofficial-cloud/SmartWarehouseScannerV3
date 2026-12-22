@@ -9,7 +9,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -29,33 +28,34 @@ import com.smartwarehouse.scanner.search.AppFeatureSettingsStore
 fun AppFeatureSettingsDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val initial = remember { AppFeatureSettingsStore.load(ctx) }
-    val enabledMap = remember {
+
+    val enabledState = remember {
         mutableStateMapOf<String, Boolean>().apply {
             AppFeatureSettingsStore.ALL_FEATURES.forEach { f ->
                 put(f.id, initial.isEnabled(f.id))
             }
         }
     }
-    val nameMap = remember {
+    val nameState = remember {
         mutableStateMapOf<String, String>().apply {
             AppFeatureSettingsStore.ALL_FEATURES.forEach { f ->
-                put(f.id, initial.labelOf(f.id))
+                put(f.id, initial.nameMap[f.id].orEmpty())
             }
         }
     }
 
-    val workFeatures = remember { AppFeatureSettingsStore.ALL_FEATURES.filter { it.isWorkFeature } }
     val personalFeatures = remember { AppFeatureSettingsStore.ALL_FEATURES.filter { !it.isWorkFeature } }
-    val allWorkOn = workFeatures.any { enabledMap[it.id] == true }
+    val workFeatures = remember { AppFeatureSettingsStore.ALL_FEATURES.filter { it.isWorkFeature } }
 
     fun saveAndClose() {
-        AppFeatureSettingsStore.save(
-            ctx,
-            AppFeatureSettings(
-                enabledMap = enabledMap.toMap(),
-                nameMap = nameMap.toMap()
-            )
-        )
+        val enMap = AppFeatureSettingsStore.ALL_FEATURES.associate { f ->
+            f.id to (enabledState[f.id] ?: f.defaultEnabled)
+        }
+        val nmMap = AppFeatureSettingsStore.ALL_FEATURES.mapNotNull { f ->
+            val v = nameState[f.id]?.trim().orEmpty()
+            if (v.isNotEmpty() && v != f.defaultName) f.id to v else null
+        }.toMap()
+        AppFeatureSettingsStore.save(ctx, AppFeatureSettings(enabledMap = enMap, nameMap = nmMap))
         onDismiss()
     }
 
@@ -64,23 +64,21 @@ fun AppFeatureSettingsDialog(onDismiss: () -> Unit) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                 // Header
                 Row(
-                    Modifier.fillMaxWidth().background(Color(0xFF1A237E)).padding(horizontal = 10.dp, vertical = 8.dp),
+                    Modifier.fillMaxWidth().background(Color(0xFF263238)).padding(horizontal = 12.dp, vertical = 8.dp),
                     Arrangement.SpaceBetween,
                     Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text("Cài đặt tổng giao diện", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
-                        Text("Bật/tắt từng mục & đổi tên hiển thị theo ý muốn", color = Color(0xFFC5CAE9), fontSize = 11.sp)
+                        Text("Cài đặt tổng tính năng", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text("Bật/tắt & đổi tên tất cả mục (kể cả Kế hoạch, Grab)", color = Color(0xFFCFD8DC), fontSize = 11.sp)
                     }
                     Button(
                         onClick = { saveAndClose() },
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                        modifier = Modifier.height(34.dp)
+                        modifier = Modifier.height(32.dp)
                     ) {
-                        Icon(Icons.Default.Save, null, Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Lưu", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("✓ Lưu", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
                     }
                     Spacer(Modifier.width(4.dp))
                     IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
@@ -89,81 +87,103 @@ fun AppFeatureSettingsDialog(onDismiss: () -> Unit) {
                 }
 
                 Column(
-                    Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(10.dp),
+                    Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // Nút gạt tổng tắt/bật nhanh toàn bộ tính năng Công ty / Kho
-                    Card(
-                        shape = RoundedCornerShape(10.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF3E0)),
-                        border = BorderStroke(1.dp, Color(0xFFFB8C00)),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-                            Arrangement.SpaceBetween,
-                            Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Tất cả tính năng Công ty / Kho", fontWeight = FontWeight.ExtraBold, fontSize = 14.sp, color = Color(0xFFE65100))
-                                Text(
-                                    "Gạt tắt để ẩn gọn cụm kho (Tìm liệu, Gửi 32, Ký công, TT Liệu, Excel, Lịch sử, 32/ĐA) và dùng app như app cá nhân.",
-                                    fontSize = 11.5.sp,
-                                    color = Color(0xFF5D4037)
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Switch(
-                                checked = allWorkOn,
-                                onCheckedChange = { turnOn ->
-                                    workFeatures.forEach { f -> enabledMap[f.id] = turnOn }
+                    // Nút chọn chế độ nhanh
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                workFeatures.forEach { enabledState[it.id] = false }
+                                personalFeatures.forEach {
+                                    enabledState[it.id] = (it.id != AppFeatureSettingsStore.F_DISCIPLINE)
                                 }
-                            )
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) {
+                            Text("Chỉ Cá nhân", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                AppFeatureSettingsStore.ALL_FEATURES.forEach {
+                                    enabledState[it.id] = (it.id == AppFeatureSettingsStore.F_GRAB_TIKTOK || it.id == AppFeatureSettingsStore.F_BACKUP)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) {
+                            Text("Chỉ Grab", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                AppFeatureSettingsStore.ALL_FEATURES.forEach {
+                                    enabledState[it.id] = it.defaultEnabled
+                                    nameState[it.id] = ""
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) {
+                            Icon(Icons.Default.RestartAlt, null, Modifier.size(15.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("Mặc định", fontSize = 11.sp)
                         }
                     }
 
-                    // Nhóm Công ty / Kho
-                    Text("🏭 Tính năng Công ty / Kho", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = MaterialTheme.colorScheme.primary)
-                    workFeatures.forEach { feat ->
-                        FeatureSettingRow(
+                    // Nhóm 1: Tính năng Cá nhân (TẤT CẢ đều có công tắc bật/tắt độc lập)
+                    Text("TÍNH NĂNG CÁ NHÂN (Bật/tắt tùy ý)", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color(0xFF00695C))
+                    personalFeatures.forEach { feat ->
+                        FeatureToggleRow(
                             feat = feat,
-                            checked = enabledMap[feat.id] == true,
-                            customName = nameMap[feat.id] ?: feat.defaultName,
-                            onCheckedChange = { enabledMap[feat.id] = it },
-                            onNameChange = { nameMap[feat.id] = it }
+                            checked = enabledState[feat.id] ?: feat.defaultEnabled,
+                            customName = nameState[feat.id].orEmpty(),
+                            onCheckedChange = { enabledState[feat.id] = it },
+                            onNameChange = { nameState[feat.id] = it }
                         )
                     }
 
                     HorizontalDivider(Modifier.padding(vertical = 4.dp))
 
-                    // Nhóm Cá nhân
-                    Text("👤 Tính năng Cá nhân", fontWeight = FontWeight.Bold, fontSize = 13.5.sp, color = Color(0xFF4A148C))
-                    personalFeatures.forEach { feat ->
-                        FeatureSettingRow(
+                    // Nhóm 2: Tính năng Công ty / Kho
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                        Text("TÍNH NĂNG CÔNG TY / KHO", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color(0xFF455A64))
+                        TextButton(
+                            onClick = {
+                                val anyOn = workFeatures.any { enabledState[it.id] == true }
+                                workFeatures.forEach { enabledState[it.id] = !anyOn }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                if (workFeatures.any { enabledState[it.id] == true }) "Tắt hết Kho" else "Bật hết Kho",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    workFeatures.forEach { feat ->
+                        FeatureToggleRow(
                             feat = feat,
-                            checked = enabledMap[feat.id] == true,
-                            customName = nameMap[feat.id] ?: feat.defaultName,
-                            onCheckedChange = { enabledMap[feat.id] = it },
-                            onNameChange = { nameMap[feat.id] = it }
+                            checked = enabledState[feat.id] ?: feat.defaultEnabled,
+                            customName = nameState[feat.id].orEmpty(),
+                            onCheckedChange = { enabledState[feat.id] = it },
+                            onNameChange = { nameState[feat.id] = it }
                         )
                     }
 
-                    // Nút khôi phục mặc định
-                    OutlinedButton(
-                        onClick = {
-                            AppFeatureSettingsStore.ALL_FEATURES.forEach { f ->
-                                enabledMap[f.id] = f.defaultEnabled
-                                nameMap[f.id] = f.defaultName
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.RestartAlt, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Khôi phục tên & trạng thái mặc định", fontWeight = FontWeight.SemiBold)
-                    }
-
                     Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = { saveAndClose() },
+                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00695C)),
+                        modifier = Modifier.fillMaxWidth().height(44.dp)
+                    ) {
+                        Text("Lưu cài đặt & Áp dụng ngay", fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
+                    }
+                    Spacer(Modifier.height(24.dp))
                 }
             }
         }
@@ -171,7 +191,7 @@ fun AppFeatureSettingsDialog(onDismiss: () -> Unit) {
 }
 
 @Composable
-private fun FeatureSettingRow(
+private fun FeatureToggleRow(
     feat: AppFeatureConfig,
     checked: Boolean,
     customName: String,
@@ -179,23 +199,39 @@ private fun FeatureSettingRow(
     onNameChange: (String) -> Unit
 ) {
     Card(
-        shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(10.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (checked) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(0.7.dp, if (checked) Color(0xFF00897B) else Color.LightGray.copy(alpha = 0.6f)),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            OutlinedTextField(
-                value = customName,
-                onValueChange = onNameChange,
-                singleLine = true,
-                label = { Text("Tên hiển thị (mặc định: ${feat.defaultName})", fontSize = 10.5.sp) },
-                modifier = Modifier.weight(1f)
-            )
-            Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        feat.defaultName,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp,
+                        color = if (checked) MaterialTheme.colorScheme.onSurface else Color.Gray
+                    )
+                    Text(
+                        if (checked) "Đang hiển thị trên màn hình chính" else "Đang ẩn",
+                        fontSize = 10.5.sp,
+                        color = if (checked) Color(0xFF2E7D32) else Color.Gray
+                    )
+                }
+                Switch(checked = checked, onCheckedChange = onCheckedChange)
+            }
+            if (checked) {
+                OutlinedTextField(
+                    value = customName,
+                    onValueChange = onNameChange,
+                    singleLine = true,
+                    placeholder = { Text("Đổi tên hiển thị (mặc định: ${feat.defaultName})", fontSize = 11.sp) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

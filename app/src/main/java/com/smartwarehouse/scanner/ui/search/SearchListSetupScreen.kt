@@ -134,7 +134,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
     var manualCode by remember { mutableStateOf("") }
     var manualNote by remember { mutableStateOf("") }
     var batchPhotoUris by remember { mutableStateOf<List<Uri>>(emptyList()) }
-    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showPlanner by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showPersonalBackup by remember { mutableStateOf(false) }; var showReminders by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
+    var showHistory by remember { mutableStateOf(false) }; var showExcelLookup by remember { mutableStateOf(false) }; var showShip32 by remember { mutableStateOf(false) }; var showContainerSign by remember { mutableStateOf(false) }; var showMovies by remember { mutableStateOf(false) }; var showDiary by remember { mutableStateOf(false) }; var showGrabTikTok by remember { mutableStateOf(false) }; var showPlanner by remember { mutableStateOf(false) }; var showDiscipline by remember { mutableStateOf(false) }; var showExpense by remember { mutableStateOf(false) }; var showPersonalBackup by remember { mutableStateOf(false) }; var showReminders by remember { mutableStateOf(false) }; var showSalary by remember { mutableStateOf(false) }; var showFeatureSettings by remember { mutableStateOf(false) }; val featVer by AppFeatureSettingsStore.version.collectAsState(); val featCfg = remember(featVer) { AppFeatureSettingsStore.load(ctx) }; var showMatLib by remember { mutableStateOf(false) }; var showBackup by remember { mutableStateOf(false) }; var showCatalogMgr by remember { mutableStateOf(false) }; var promptMatCode by remember { mutableStateOf<String?>(null) }; var matVer by remember { mutableStateOf(0) }; val catVer by MasterCatalog.version.collectAsState(); val signVer by ContainerSignStore.version.collectAsState(); val unsignedSignCount = remember(signVer) { ContainerSignStore.loadAll(ctx).count { !it.isSigned } }; val matMap = remember(matVer) { MaterialInfoStore.loadAll(ctx).associateBy { it.code.trim().uppercase() } }
     var showExportDialog by remember { mutableStateOf(false) }
     var editingNoteCode by remember { mutableStateOf<String?>(null) }
     var deletingCode by remember { mutableStateOf<String?>(null) }
@@ -205,6 +205,9 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_MOVIES)) {
                         IconButton(onClick = { showMovies = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.Movie, featCfg.labelOf(AppFeatureSettingsStore.F_MOVIES)) }
+                    }
+                    if (featCfg.isEnabled(AppFeatureSettingsStore.F_GRAB_TIKTOK)) {
+                        IconButton(onClick = { showGrabTikTok = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.AddAPhoto, featCfg.labelOf(AppFeatureSettingsStore.F_GRAB_TIKTOK)) }
                     }
                     if (featCfg.isEnabled(AppFeatureSettingsStore.F_PLANNER)) {
                         IconButton(onClick = { showPlanner = true }, modifier = Modifier.size(34.dp)) { Icon(Icons.Default.PlaylistAddCheck, featCfg.labelOf(AppFeatureSettingsStore.F_PLANNER)) }
@@ -324,11 +327,35 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         if (!featCfg.isEnabled(AppFeatureSettingsStore.F_FIND)) {
             val plannerVer by CleanTaskPlannerStore.version.collectAsState()
             val (planDone, planTotal) = remember(plannerVer) { CleanTaskPlannerStore.todaySummary(ctx) }
+            val grabVer by GrabTikTokStore.version.collectAsState()
+            val grabTodayKey = remember { WeeklyExpenseXlsxExporter.formatDayKeyFromMs(System.currentTimeMillis()) }
+            val (grabInc, grabExp, grabOrders) = remember(grabVer, grabTodayKey) { GrabTikTokStore.dayTotals(ctx, grabTodayKey) }
 
             Column(
                 Modifier.fillMaxSize().padding(pad).padding(14.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
+                if (featCfg.isEnabled(AppFeatureSettingsStore.F_GRAB_TIKTOK)) {
+                    Card(
+                        onClick = { showGrabTikTok = true },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Icon(Icons.Default.AddAPhoto, null, tint = Color(0xFF00893D), modifier = Modifier.size(32.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_GRAB_TIKTOK), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF006930))
+                                Text(
+                                    if (grabOrders == 0 && grabExp == 0L) "Chụp ảnh đơn lồng tiền làm TikTok & tự xuất Excel 8 sheet"
+                                    else "Hôm nay: $grabOrders đơn • Tổng kết ${MinhDecisionEngine.formatSignedVnd(grabInc - grabExp)}",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF1B5E20)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (featCfg.isEnabled(AppFeatureSettingsStore.F_PLANNER)) {
                     Card(
                         onClick = { showPlanner = true },
@@ -738,6 +765,7 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
         DailyHistoryDialog(history, { showHistory = false }, { ExcelTableImageExporter.exportHistoryAndShare(ctx, it) }, { vm.copyUnfoundFromHistory(it, activeZone?.recordId.orEmpty(), activeZone?.name.orEmpty()); showHistory = false; showInputBox = false; noticeMsg = "Đã chép mã chưa xong từ ${it.dateLabel}!" }, vm::deleteHistory)
     }
     if (showMovies) { OfflineMovieDialog(onDismiss = { showMovies = false }) }
+    if (showGrabTikTok) { GrabTikTokDialog(onDismiss = { showGrabTikTok = false }) }
     if (showPlanner) { CleanTaskPlannerDialog(onDismiss = { showPlanner = false }) }
     if (showDiscipline) { DailyDisciplineDialog(onDismiss = { showDiscipline = false }) }
     if (showExpense) { PersonalExpenseDialog(onDismiss = { showExpense = false }) }
