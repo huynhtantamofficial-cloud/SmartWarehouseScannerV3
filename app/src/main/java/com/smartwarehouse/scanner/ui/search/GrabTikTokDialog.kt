@@ -1,9 +1,9 @@
 package com.smartwarehouse.scanner.ui.search
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.Manifest
 import android.graphics.BitmapFactory
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -65,6 +65,28 @@ private fun loadGrabBmp(path: String?, maxDim: Int): ImageBitmap? {
 }
 
 @Composable
+internal fun DriverPlatformIconBadge(
+    platform: DriverPlatform,
+    sizeDp: Dp = 26.dp,
+    fontSp: TextUnit = 13.sp
+) {
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(RoundedCornerShape(7.dp))
+            .background(Color(platform.primaryColorHex)),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = platform.shortCode,
+            color = Color.White,
+            fontWeight = FontWeight.Black,
+            fontSize = fontSp
+        )
+    }
+}
+
+@Composable
 fun GrabTikTokDialog(onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -82,6 +104,11 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
 
     var selectedDayFilter by remember(weekOffset) { mutableStateOf<String?>(todayKey) }
     val prefs = remember(ver) { GrabTikTokStore.loadPrefs(ctx) }
+    val activePlatform = prefs.resolvedActivePlatform()
+    val brandPrimary = Color(activePlatform.primaryColorHex)
+    val brandDark = Color(activePlatform.darkColorHex)
+    val brandSoftBg = Color(activePlatform.softBgHex)
+
     val allRecords = remember(ver) { GrabTikTokStore.loadAll(ctx) }
     val weekDayKeys = remember(weekDays) { weekDays.map { it.dayKey }.toSet() }
     val weekRecords = remember(allRecords, weekDayKeys) { allRecords.filter { it.dayKey in weekDayKeys } }
@@ -95,11 +122,11 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
     }
     val activeInc = remember(visibleRecords) { visibleRecords.sumOf { it.incomeVnd() } }
     val activeExp = remember(visibleRecords) { visibleRecords.sumOf { it.expenseVnd() } }
+    val activeTip = remember(visibleRecords) { visibleRecords.sumOf { it.effectiveTipVnd() } }
     val activeNet = activeInc - activeExp
-    val activeOrders = remember(visibleRecords) { visibleRecords.count { it.isIncome } }
+    val activeOrders = remember(visibleRecords) { visibleRecords.count { it.isIncome && !it.isStandaloneTip() } }
     val activePhotosCount = remember(visibleRecords) { visibleRecords.sumOf { it.photoPaths.size } }
 
-    // File Ảnh Tổng Kết riêng của ngày đang xem (ẩn trong app, không lộ ra Thư viện tổng)
     val summaryFile = remember(ver, activeDayKey) { GrabTikTokStore.summaryPhotoFile(ctx, activeDayKey) }
     val summaryExists = summaryFile.exists() && summaryFile.length() > 0L
     val summaryThumbBmp = remember(ver, activeDayKey, summaryExists) {
@@ -109,6 +136,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
     var showEditorFlow by remember { mutableStateOf(false) }
     var editorLaunchCameraFirst by remember { mutableStateOf(true) }
     var editorDefaultIncome by remember { mutableStateOf(true) }
+    var editorInitialReason by remember { mutableStateOf("Đơn đồ ăn") }
     var viewingPhotoPath by remember { mutableStateOf<String?>(null) }
     var editingRecord by remember { mutableStateOf<GrabTripRecord?>(null) }
     var showExcelDialog by remember { mutableStateOf(false) }
@@ -146,7 +174,18 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
         }
     }
 
-    val grabGreen = Color(0xFF00893D)
+    fun switchPlatform(nextPlat: DriverPlatform) {
+        if (nextPlat == activePlatform) return
+        GrabTikTokStore.savePrefs(ctx, prefs.copy(activePlatform = nextPlat.id))
+        scope.launch(Dispatchers.IO) {
+            GrabTikTokStore.generateDailySummaryImage(ctx, activeDayKey, activeDateStr)
+        }
+        notice = if (nextPlat == DriverPlatform.SHOPEE) {
+            "🧡 Đã chuyển sang chế độ Shopee (nền cam)!"
+        } else {
+            "🛵 Đã chuyển sang chế độ Grab (nền xanh)!"
+        }
+    }
 
     fun refreshSummaryImage(openViewerAfter: Boolean = false) {
         generatingSummary = true
@@ -155,7 +194,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
             withContext(Dispatchers.Main) {
                 generatingSummary = false
                 res.onSuccess { f ->
-                    notice = "✓ Đã chốt Tấm Ảnh Tổng Kết ngày $activeDateStr (ẩn khỏi Thư viện máy)!"
+                    notice = "✓ Đã cập nhật Tấm Ảnh Tổng Kết ngày $activeDateStr!"
                     if (openViewerAfter) viewingPhotoPath = f.absolutePath
                 }.onFailure { e ->
                     notice = "Lỗi tạo ảnh tổng kết: ${e.message}"
@@ -167,15 +206,33 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-                // Top Header
+                // Top Header (tự đổi nền Cam Shopee hoặc Xanh Grab!)
                 Row(
-                    Modifier.fillMaxWidth().background(grabGreen).padding(horizontal = 10.dp, vertical = 7.dp),
+                    Modifier.fillMaxWidth().background(brandPrimary).padding(horizontal = 10.dp, vertical = 7.dp),
                     Arrangement.SpaceBetween,
                     Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Grab • Ảnh TikTok (Ẩn thư viện)", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 14.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text("🔒 Kho ảnh riêng trong app • Tự xuất Excel Tuần $weekNum", color = Color(0xFFC8E6C9), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Surface(shape = RoundedCornerShape(8.dp), color = Color.White.copy(alpha = 0.22f)) {
+                            Text(
+                                activePlatform.shortCode,
+                                color = Color.White,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 15.sp,
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                            )
+                        }
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "${activePlatform.label} • Ảnh TikTok (Ẩn)",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text("🔒 Kho ảnh ẩn • Excel Tuần $weekNum", color = Color.White.copy(alpha = 0.88f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Button(
                         onClick = { showExcelDialog = true },
@@ -198,12 +255,46 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                     contentPadding = PaddingValues(top = 8.dp, bottom = 36.dp)
                 ) {
-                    // 1. Thẻ hành động siêu tốc + 3 cột Thu / Chi / Tổng kết + Mục tiêu ngày
+                    // 0. Thanh chọn nhanh nền tảng: Grab (nền xanh) vs Shopee (nền cam)
+                    item(key = "platform_switcher") {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val isGrab = activePlatform == DriverPlatform.GRAB
+                            val isShopee = activePlatform == DriverPlatform.SHOPEE
+                            Button(
+                                onClick = { switchPlatform(DriverPlatform.GRAB) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isGrab) Color(DriverPlatform.GRAB.primaryColorHex) else Color(0xFFE8F5E9),
+                                    contentColor = if (isGrab) Color.White else Color(DriverPlatform.GRAB.darkColorHex)
+                                ),
+                                border = if (!isGrab) BorderStroke(1.dp, Color(DriverPlatform.GRAB.primaryColorHex)) else null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(38.dp)
+                            ) {
+                                Text(if (isGrab) "✓ G  Grab (Xanh)" else "G  Grab", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                            }
+                            Button(
+                                onClick = { switchPlatform(DriverPlatform.SHOPEE) },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isShopee) Color(DriverPlatform.SHOPEE.primaryColorHex) else Color(0xFFFFF3E0),
+                                    contentColor = if (isShopee) Color.White else Color(DriverPlatform.SHOPEE.darkColorHex)
+                                ),
+                                border = if (!isShopee) BorderStroke(1.dp, Color(DriverPlatform.SHOPEE.primaryColorHex)) else null,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.weight(1f).height(38.dp)
+                            ) {
+                                Text(if (isShopee) "✓ S  Shopee (Cam)" else "S  Shopee", fontWeight = FontWeight.ExtraBold, fontSize = 12.5.sp)
+                            }
+                        }
+                    }
+
+                    // 1. Thẻ hành động siêu tốc + 3 cột Thu / Chi / Tổng kết + Tiền tip + Mục tiêu ngày
                     item(key = "grab_hero_card") {
                         Card(
                             shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
-                            border = BorderStroke(1.dp, grabGreen),
+                            colors = CardDefaults.cardColors(containerColor = brandSoftBg),
+                            border = BorderStroke(1.dp, brandPrimary),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(11.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -214,12 +305,19 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                         else "📅 Ngày $activeDateStr",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 13.5.sp,
-                                        color = Color(0xFF1B5E20)
+                                        color = brandDark
                                     )
-                                    Text("$activeOrders đơn • $activePhotosCount ảnh ẩn", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF2E7D32))
+                                    Text(
+                                        "$activeOrders đơn • $activePhotosCount ảnh" + if (activeTip > 0L) " • 🎁 Tip +${MinhDecisionEngine.formatVnd(activeTip)}" else "",
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = brandDark,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
 
-                                // 3 cột y chang Excel: Cột A Thu nhập | Cột B Chi tiêu | Cột C Tổng kết
+                                // 3 cột chuẩn Excel: Cột A Thu nhập | Cột B Chi tiêu | Cột C Tổng kết
                                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Surface(shape = RoundedCornerShape(8.dp), color = Color.White, modifier = Modifier.weight(1f)) {
                                         Column(Modifier.padding(7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -248,7 +346,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                     }
                                 }
 
-                                // Thanh Mục tiêu ngày tạo động lực (chạm để chỉnh mục tiêu & câu chốt)
+                                // Thanh Mục tiêu ngày
                                 if (selectedDayFilter != null && prefs.dailyTargetVnd > 0L) {
                                     val pct = ((activeNet.coerceAtLeast(0L) * 100L) / prefs.dailyTargetVnd).toInt()
                                     val remain = (prefs.dailyTargetVnd - activeNet).coerceAtLeast(0L)
@@ -262,50 +360,64 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                                 else "🎯 Mục tiêu ${MinhDecisionEngine.formatVnd(prefs.dailyTargetVnd)}: $pct% (còn thiếu ${MinhDecisionEngine.formatVnd(remain)})",
                                                 fontSize = 10.5.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color(0xFF004D40)
+                                                color = brandDark
                                             )
                                             Text("Sửa ✎", fontSize = 10.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Bold)
                                         }
                                         LinearProgressIndicator(
                                             progress = { (pct / 100f).coerceIn(0f, 1f) },
-                                            color = if (pct >= 100) Color(0xFFFF8F00) else grabGreen,
-                                            trackColor = Color(0xFFC8E6C9),
+                                            color = if (pct >= 100) Color(0xFFFF8F00) else brandPrimary,
+                                            trackColor = Color.White,
                                             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp))
                                         )
                                     }
                                 }
 
-                                // 2 nút chụp siêu tốc tách riêng: [+ Chụp Đơn Thu] và [− Chụp Chi Tiêu]
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                // 3 nút ghi siêu tốc: [+ Chụp Đơn] · [🎁 Tip] · [− Chi tiêu]
+                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                                     Button(
                                         onClick = {
                                             editorDefaultIncome = true
+                                            editorInitialReason = "Đơn đồ ăn"
                                             editorLaunchCameraFirst = true
                                             showEditorFlow = true
                                         },
-                                        colors = ButtonDefaults.buttonColors(containerColor = grabGreen),
+                                        colors = ButtonDefaults.buttonColors(containerColor = brandPrimary),
                                         shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.weight(1.25f).height(42.dp)
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(1.3f).height(42.dp)
                                     ) {
-                                        Icon(Icons.Default.CameraAlt, null, Modifier.size(17.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("+ Chụp đơn (+)", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                        Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp))
+                                        Spacer(Modifier.width(3.dp))
+                                        Text("+ Đơn ${activePlatform.label}", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, maxLines = 1)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            editorDefaultIncome = true
+                                            editorInitialReason = "Tiền tip"
+                                            editorLaunchCameraFirst = false
+                                            showEditorFlow = true
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFA000), contentColor = Color.Black),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(0.75f).height(42.dp)
+                                    ) {
+                                        Text("🎁 Tip", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, maxLines = 1)
                                     }
                                     Button(
                                         onClick = {
                                             editorDefaultIncome = false
+                                            editorInitialReason = ""
                                             editorLaunchCameraFirst = true
                                             showEditorFlow = true
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFC62828)),
                                         shape = RoundedCornerShape(10.dp),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.weight(0.95f).height(42.dp)
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                        modifier = Modifier.weight(0.85f).height(42.dp)
                                     ) {
-                                        Icon(Icons.Default.CameraAlt, null, Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("− Chi tiêu", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp)
+                                        Text("− Chi", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp, maxLines = 1)
                                     }
                                 }
                             }
@@ -317,7 +429,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                         Card(
                             shape = RoundedCornerShape(12.dp),
                             colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD)),
-                            border = BorderStroke(1.dp, if (isGpsTracking) Color(0xFF00893D) else Color(0xFF1565C0)),
+                            border = BorderStroke(1.dp, if (isGpsTracking) brandPrimary else Color(0xFF1565C0)),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(Modifier.padding(9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -355,25 +467,26 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                         }
                     }
 
-                    // 2. THẺ RIÊNG: TẤM ẢNH TỔNG KẾT NGÀY (9:16 TIKTOK) — tách biệt hoàn toàn với ảnh từng đơn!
+                    // 2. THẺ RIÊNG: TẤM ẢNH TỔNG KẾT NGÀY (9:16 TIKTOK)
                     if (selectedDayFilter != null) {
+                        val posterCardBg = if (activePlatform == DriverPlatform.SHOPEE) Color(0xFF2B120C) else Color(0xFF10251C)
+                        val posterAccent = if (activePlatform == DriverPlatform.SHOPEE) Color(0xFFFF7043) else Color(0xFF00E676)
                         item(key = "grab_summary_poster_card") {
                             Card(
                                 shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = Color(0xFF10251C)),
-                                border = BorderStroke(1.2.dp, Color(0xFF00E676)),
+                                colors = CardDefaults.cardColors(containerColor = posterCardBg),
+                                border = BorderStroke(1.2.dp, posterAccent),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        // Thumbnail dọc 9:16 của Tấm ảnh tổng kết
                                         Box(
                                             Modifier
                                                 .width(62.dp)
                                                 .height(106.dp)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .background(Color(0xFF1B3A2C))
-                                                .border(1.dp, Color(0xFF00E676), RoundedCornerShape(8.dp))
+                                                .background(Color.Black.copy(alpha = 0.35f))
+                                                .border(1.dp, posterAccent, RoundedCornerShape(8.dp))
                                                 .clickable {
                                                     if (summaryExists) viewingPhotoPath = summaryFile.absolutePath
                                                     else refreshSummaryImage(openViewerAfter = true)
@@ -384,17 +497,17 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                                 Image(summaryThumbBmp, "Ảnh tổng kết", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
                                             } else {
                                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    Icon(Icons.Default.Image, null, tint = Color(0xFF80CBC4), modifier = Modifier.size(22.dp))
-                                                    Text("9:16", color = Color(0xFF80CBC4), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                                    Icon(Icons.Default.Image, null, tint = posterAccent, modifier = Modifier.size(22.dp))
+                                                    Text("9:16", color = posterAccent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                                                 }
                                             }
                                         }
 
                                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text("🎬 Tấm Ảnh Tổng Kết Ngày (Riêng)", color = Color(0xFFFFD54F), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                            Text("🎬 Tấm Ảnh Tổng Kết (${activePlatform.label})", color = Color(0xFFFFD54F), fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                                             Text(
-                                                "Ghi rõ Thu nhập, Chi tiêu, Thực nhận & danh sách từng món đã chi. Tự xếp ở CUỐI clip khi gửi sang TikTok / CapCut!",
-                                                color = Color(0xFFE0F2F1),
+                                                "Ghi rõ Thu nhập, Tiền tip, Chi tiêu, Thực nhận & km GPS. Tự xếp cuối cùng khi gửi sang TikTok / CapCut!",
+                                                color = Color(0xFFF5F5F5),
                                                 fontSize = 10.8.sp
                                             )
                                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -408,17 +521,16 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                                 }
                                                 OutlinedButton(
                                                     onClick = { showTargetAndMottoDialog = true },
-                                                    border = BorderStroke(0.8.dp, Color(0xFF80CBC4)),
+                                                    border = BorderStroke(0.8.dp, posterAccent),
                                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                                     modifier = Modifier.height(28.dp)
                                                 ) {
-                                                    Text("Câu chốt", color = Color(0xFF80CBC4), fontSize = 10.5.sp)
+                                                    Text("Câu chốt", color = posterAccent, fontSize = 10.5.sp)
                                                 }
                                             }
                                         }
                                     }
 
-                                    // 2 nút chốt cuối ngày làm clip TikTok cực lẹ
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Button(
                                             onClick = {
@@ -430,7 +542,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                                     }
                                                 }
                                             },
-                                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E676), contentColor = Color.Black),
+                                            colors = ButtonDefaults.buttonColors(containerColor = posterAccent, contentColor = if (activePlatform == DriverPlatform.SHOPEE) Color.White else Color.Black),
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                             modifier = Modifier.weight(1.35f).height(36.dp)
                                         ) {
@@ -443,7 +555,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                                 val cap = GrabTikTokStore.buildTikTokCaption(ctx, activeDayKey)
                                                 (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                                                     .setPrimaryClip(ClipData.newPlainText("TikTokCaption", cap))
-                                                notice = "✓ Đã copy Caption & Hashtag TikTok — dán thẳng khi đăng clip!"
+                                                notice = "✓ Đã copy Caption & Hashtag TikTok!"
                                             },
                                             border = BorderStroke(1.dp, Color(0xFFFFD54F)),
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -473,7 +585,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                     modifier = Modifier.height(28.dp)
                                 ) { Text("◀ Tuần trước", fontSize = 10.5.sp) }
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("Tuần $weekNum (${weekDays.first().dateStr.take(5)} – ${weekDays.last().dateStr})", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1B5E20))
+                                    Text("Tuần $weekNum (${weekDays.first().dateStr.take(5)} – ${weekDays.last().dateStr})", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = brandDark)
                                     if (weekOffset != 0) {
                                         Text("Về tuần này", fontSize = 10.sp, color = Color(0xFF1565C0), fontWeight = FontWeight.Bold, modifier = Modifier.clickable { weekOffset = 0; selectedDayFilter = todayKey })
                                     }
@@ -509,26 +621,36 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                         }
                     }
 
-                    // 4. Dãy ảnh đơn & chi tiêu trong ngày (tách riêng khỏi Ảnh Tổng kết ở trên)
+                    // 4. Dãy ảnh đơn & chi tiêu trong ngày (phân biệt rõ nền Cam Shopee / nền Xanh Grab + nhãn Tip)
                     if (visibleRecords.isEmpty()) {
                         item(key = "grab_empty") {
                             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant), modifier = Modifier.fillMaxWidth()) {
                                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text("Chưa có đơn / ảnh nào.", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                    Text("Bấm '+ Chụp đơn (+)' để chụp nhanh 1 phát → điền tiền → Lưu trong 3 giây. Toàn bộ ảnh nằm ẩn trong app, không làm rác Thư viện điện thoại!", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text("Chọn Grab (xanh) hoặc Shopee (cam) ở trên rồi bấm '+ Đơn' để chụp ảnh lồng tiền siêu nhanh!", fontSize = 11.5.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
                     } else {
                         items(visibleRecords, key = { it.id }) { rec ->
+                            val plat = rec.resolvedPlatform()
+                            val tipVal = rec.effectiveTipVnd()
                             val thumbPath = rec.photoPaths.firstOrNull()
                             val thumbBmp = remember(thumbPath) { loadGrabBmp(thumbPath, 240) }
+                            val rowBg = when {
+                                !rec.isIncome -> Color(0xFFFFEBEE)
+                                plat == DriverPlatform.SHOPEE -> Color(0xFFFFF3E0)
+                                else -> Color(0xFFF1F8E9)
+                            }
+                            val rowBorder = when {
+                                !rec.isIncome -> Color(0xFFEF9A9A)
+                                plat == DriverPlatform.SHOPEE -> Color(0xFFFF8A65)
+                                else -> Color(0xFF66BB6A)
+                            }
                             Card(
                                 shape = RoundedCornerShape(11.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (rec.isIncome) Color(0xFFF1F8E9) else Color(0xFFFFF3E0)
-                                ),
-                                border = BorderStroke(0.7.dp, if (rec.isIncome) Color(0xFF66BB6A) else Color(0xFFFFB74D)),
+                                colors = CardDefaults.cardColors(containerColor = rowBg),
+                                border = BorderStroke(0.8.dp, rowBorder),
                                 modifier = Modifier.fillMaxWidth().clickable {
                                     if (thumbPath != null) viewingPhotoPath = thumbPath
                                     else editingRecord = rec
@@ -542,6 +664,10 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                     if (thumbBmp != null) {
                                         Box(Modifier.size(62.dp).clip(RoundedCornerShape(8.dp)).background(Color.Black)) {
                                             Image(thumbBmp, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                                            // Huy hiệu góc trên trái: S cam (Shopee) hoặc G xanh (Grab)
+                                            Box(Modifier.align(Alignment.TopStart).padding(2.dp)) {
+                                                DriverPlatformIconBadge(platform = plat, sizeDp = 18.dp, fontSp = 10.sp)
+                                            }
                                             if (rec.photoPaths.size > 1) {
                                                 Surface(color = Color(0xAA000000), shape = RoundedCornerShape(4.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(2.dp)) {
                                                     Text("+${rec.photoPaths.size - 1}", color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 4.dp))
@@ -549,19 +675,32 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                             }
                                         }
                                     } else {
-                                        Box(
-                                            Modifier.size(54.dp).clip(RoundedCornerShape(8.dp)).background(if (rec.isIncome) Color(0xFFC8E6C9) else Color(0xFFFFE0B2)),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(if (rec.isIncome) Icons.Default.Payments else Icons.Default.LocalShipping, null, tint = if (rec.isIncome) Color(0xFF1B5E20) else Color(0xFFE65100))
-                                        }
+                                        DriverPlatformIconBadge(platform = plat, sizeDp = 46.dp, fontSp = 19.sp)
                                     }
 
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        Text("${rec.timeLabel} • ${rec.dateLabel}", fontSize = 10.5.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
-                                        Text(rec.caption.ifBlank { if (rec.isIncome) "Đơn Grab" else "Chi tiêu" }, fontSize = 13.5.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                        if (rec.location.isNotBlank()) {
-                                            Text("📍 ${rec.location}", fontSize = 10.5.sp, color = Color.DarkGray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Surface(shape = RoundedCornerShape(4.dp), color = Color(plat.primaryColorHex)) {
+                                                Text(plat.label, color = Color.White, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp))
+                                            }
+                                            Text("${rec.timeLabel} • ${rec.dateLabel}", fontSize = 10.sp, color = Color.Gray, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        Text(
+                                            rec.caption.ifBlank { if (rec.isIncome) (rec.incomeReason.ifBlank { "Đơn ${plat.label}" }) else "Chi tiêu" },
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            if (rec.incomeReason.isNotBlank() && rec.isIncome) {
+                                                Text(rec.incomeReason, fontSize = 10.sp, color = Color(plat.darkColorHex), fontWeight = FontWeight.SemiBold)
+                                            }
+                                            if (tipVal > 0L) {
+                                                Surface(shape = RoundedCornerShape(4.dp), color = Color(0xFFFFECB3)) {
+                                                    Text("🎁 Tip +${MinhDecisionEngine.formatVnd(tipVal)}", fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, color = Color(0xFFE65100), modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp))
+                                                }
+                                            }
                                         }
                                     }
 
@@ -602,25 +741,25 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // ---- Luồng Chụp siêu nhanh & Lồng tiền cộng dồn lên ảnh ----
     if (showEditorFlow) {
         GrabPhotoEditorDialog(
             openCameraImmediately = editorLaunchCameraFirst,
             initialIsIncome = editorDefaultIncome,
+            initialPlatform = activePlatform,
+            initialIncomeReason = editorInitialReason,
             onSaved = { rec, excelPath ->
                 showEditorFlow = false
                 selectedDayFilter = rec.dayKey
                 notice = if (excelPath != null) {
-                    "✓ Đã lưu ẩn trong app, cập nhật Ảnh Tổng kết & $excelPath!"
+                    "✓ Đã lưu [${rec.resolvedPlatform().label}] ẩn trong app & tự cập nhật $excelPath!"
                 } else {
-                    "✓ Đã lưu ẩn ${MinhDecisionEngine.formatSignedVnd(rec.signedVnd())} & cập nhật Ảnh Tổng kết!"
+                    "✓ Đã lưu [${rec.resolvedPlatform().label}] ${MinhDecisionEngine.formatSignedVnd(rec.signedVnd())}!"
                 }
             },
             onDismiss = { showEditorFlow = false }
         )
     }
 
-    // ---- Xem phóng to ảnh (kèm nút Gửi riêng 1 ảnh này sang TikTok/Zalo) ----
     viewingPhotoPath?.let { path ->
         val bmp = remember(path) { loadGrabBmp(path, 2000) }
         val fileObj = remember(path) { File(path) }
@@ -646,7 +785,6 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
         }
     }
 
-    // ---- Hộp thoại Chỉnh Mục tiêu ngày & Câu chốt động lực trên Ảnh Tổng kết ----
     if (showTargetAndMottoDialog) {
         var targetTxt by remember(prefs) { mutableStateOf(prefs.dailyTargetVnd.toString()) }
         var mottoTxt by remember(prefs) { mutableStateOf(prefs.summaryMotto) }
@@ -698,28 +836,50 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // ---- Sửa nhanh tiền / ghi chú của 1 bản ghi ----
+    // Sửa nhanh 1 bản ghi (hỗ trợ sửa cả nền tảng Grab/Shopee + lý do + Tiền tip)
     editingRecord?.let { target ->
+        var ePlat by remember(target) { mutableStateOf(target.resolvedPlatform()) }
         var eInc by remember(target) { mutableStateOf(target.isIncome) }
         var eAmt by remember(target) { mutableStateOf(target.amountVnd.toString()) }
+        var eTip by remember(target) { mutableStateOf(if (target.tipVnd > 0L) target.tipVnd.toString() else "") }
+        var eReason by remember(target) { mutableStateOf(target.incomeReason) }
         var eCap by remember(target) { mutableStateOf(target.caption) }
         AlertDialog(
             onDismissRequest = { editingRecord = null },
-            title = { Text("Sửa thông tin đơn / chi tiêu", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
+            title = { Text("Sửa thông tin đơn / thu chi", fontSize = 16.sp, fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = ePlat == DriverPlatform.GRAB, onClick = { ePlat = DriverPlatform.GRAB }, label = { Text("G Grab", fontWeight = FontWeight.Bold) }, modifier = Modifier.weight(1f))
+                        FilterChip(selected = ePlat == DriverPlatform.SHOPEE, onClick = { ePlat = DriverPlatform.SHOPEE }, label = { Text("S Shopee", fontWeight = FontWeight.Bold) }, modifier = Modifier.weight(1f))
+                    }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(selected = eInc, onClick = { eInc = true }, label = { Text("+ Thu nhập", fontWeight = FontWeight.Bold) }, modifier = Modifier.weight(1f))
                         FilterChip(selected = !eInc, onClick = { eInc = false }, label = { Text("− Chi tiêu", fontWeight = FontWeight.Bold) }, modifier = Modifier.weight(1f))
                     }
-                    OutlinedTextField(value = eAmt, onValueChange = { eAmt = it }, label = { Text("Số tiền (VD: 25k, 35000)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(value = eAmt, onValueChange = { eAmt = it }, label = { Text("Tổng số tiền (VD: 25k)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (eInc) {
+                        OutlinedTextField(value = eReason, onValueChange = { eReason = it }, label = { Text("Lý do thu nhập (VD: Đơn đồ ăn, Tiền tip...)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        OutlinedTextField(value = eTip, onValueChange = { eTip = it }, label = { Text("Trong đó Tiền tip (VD: 10k, bỏ trống nếu 0)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    }
                     OutlinedTextField(value = eCap, onValueChange = { eCap = it }, label = { Text("Ghi chú / Tên đơn") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 }
             },
             confirmButton = {
                 Button(onClick = {
                     val amt = DailyDiaryStore.parseMoneyVnd(eAmt)
-                    GrabTikTokStore.updateRecord(ctx, target.copy(isIncome = eInc, amountVnd = amt, caption = eCap.trim()))
+                    val tip = if (eInc) DailyDiaryStore.parseMoneyVnd(eTip).coerceAtMost(amt) else 0L
+                    GrabTikTokStore.updateRecord(
+                        ctx,
+                        target.copy(
+                            platform = ePlat.id,
+                            isIncome = eInc,
+                            amountVnd = amt,
+                            incomeReason = if (eInc) eReason.trim() else "",
+                            tipVnd = tip,
+                            caption = eCap.trim()
+                        )
+                    )
                     notice = "✓ Đã cập nhật Ảnh Tổng kết & Excel tuần!"
                     editingRecord = null
                 }) { Text("Lưu") }
@@ -728,7 +888,6 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
         )
     }
 
-    // ---- Xuất / Mở / Chia sẻ File Excel Tuần 8 Sheet ----
     if (showExcelDialog) {
         var exporting by remember { mutableStateOf(false) }
         var exportPath by remember { mutableStateOf<String?>(null) }
@@ -739,18 +898,18 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
             onDismissRequest = { if (!exporting) showExcelDialog = false },
             title = {
                 Column {
-                    Text("📊 Excel Chạy Grab Tuần $weekNum (.xlsx)", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = grabGreen)
+                    Text("📊 Excel Grab & Shopee Tuần $weekNum (.xlsx)", fontSize = 15.5.sp, fontWeight = FontWeight.ExtraBold, color = brandPrimary)
                     Text("7 sheet ngày + Sheet 8 Tổng kết cả tuần", fontSize = 11.5.sp, color = Color.Gray)
                 }
             },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)), modifier = Modifier.fillMaxWidth()) {
+                    Card(colors = CardDefaults.cardColors(containerColor = brandSoftBg), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("Cấu trúc từng Sheet ngày:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF1B5E20))
-                            Text("• Cột A: Thu nhập (+) • Cột B: Chi tiêu (−) • Cột C: Tổng kết cộng dồn (tự tính công thức)", fontSize = 11.sp)
-                            Text("• Cột D: Ghi chú / Đơn • Cột E: Ngày & Giờ • Cột F: Số ảnh", fontSize = 11.sp)
-                            Text("• Sheet 8 [TongKet_Tuan$weekNum]: Tự cộng tổng Thu, Chi, Tổng kết ròng cả 7 ngày!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF004D40))
+                            Text("Cấu trúc từng Sheet ngày:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = brandDark)
+                            Text("• Cột A: Thu nhập (+) • Cột B: Chi tiêu (−) • Cột C: Tổng kết cộng dồn", fontSize = 11.sp)
+                            Text("• Cột D: Ghi chú / Lý do • Cột E: Nền tảng (Grab/Shopee) • Cột F: Tiền tip (+)", fontSize = 11.sp)
+                            Text("• Sheet 8 [TongKet_Tuan$weekNum]: Tự cộng tổng Thu, Chi, Tổng kết, Tiền tip & km GPS cả 7 ngày!", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF004D40))
                         }
                     }
                     exportPath?.let { p ->
@@ -789,7 +948,7 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
                                 }
                             }
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = grabGreen)
+                        colors = ButtonDefaults.buttonColors(containerColor = brandPrimary)
                     ) {
                         Text(if (exporting) "Đang xuất..." else "Xuất .xlsx", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     }
@@ -804,6 +963,8 @@ fun GrabTikTokDialog(onDismiss: () -> Unit) {
 private fun GrabPhotoEditorDialog(
     openCameraImmediately: Boolean,
     initialIsIncome: Boolean = true,
+    initialPlatform: DriverPlatform = DriverPlatform.GRAB,
+    initialIncomeReason: String = "Đơn đồ ăn",
     onSaved: (GrabTripRecord, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -822,11 +983,21 @@ private fun GrabPhotoEditorDialog(
     var selectedIdx by remember { mutableIntStateOf(0) }
     var imgVer by remember { mutableIntStateOf(0) }
 
+    var selectedPlatform by remember { mutableStateOf(initialPlatform) }
     var isIncome by remember { mutableStateOf(initialIsIncome) }
+    var selectedIncomeReason by remember { mutableStateOf(if (initialIsIncome) initialIncomeReason.ifBlank { "Đơn đồ ăn" } else "") }
     var amountText by remember { mutableStateOf("") }
-    var captionText by remember { mutableStateOf(if (initialIsIncome) "Đơn #${priorOrders + 1}" else "Đổ xăng") }
+    var tipText by remember { mutableStateOf("") }
+    var captionText by remember {
+        mutableStateOf(
+            when {
+                !initialIsIncome -> "Đổ xăng"
+                initialIncomeReason == "Tiền tip" -> "Tiền tip khách thưởng"
+                else -> "Đơn #${priorOrders + 1}"
+            }
+        )
+    }
 
-    // Tự nạp kiểu chữ & vị trí người dùng đã chọn trước đó -> Chụp phát chỉ cần điền tiền & Lưu!
     var showRunningTotalOnPhoto by remember { mutableStateOf(savedPrefs.showRunningTotalOnPhoto) }
     var showDateTimeOnPhoto by remember { mutableStateOf(savedPrefs.showDateTimeOnPhoto) }
     var includeLocation by remember { mutableStateOf(savedPrefs.includeLocation) }
@@ -873,12 +1044,6 @@ private fun GrabPhotoEditorDialog(
         }
     }
 
-    LaunchedEffect(openCameraImmediately) {
-        if (!openCameraImmediately) {
-            pickGallery.launch("image/*")
-        }
-    }
-
     fun cleanupTemps() {
         tempPhotos.forEach { runCatching { File(it).delete() } }
         tempPhotos.clear()
@@ -895,17 +1060,30 @@ private fun GrabPhotoEditorDialog(
         }
     }
 
-    val parsedMag = remember(amountText) { DailyDiaryStore.parseMoneyVnd(amountText) }
-    val curSigned = if (parsedMag == 0L) 0L else if (isIncome) parsedMag else -parsedMag
+    val isStandaloneTipMode = isIncome && selectedIncomeReason == "Tiền tip"
+    val baseMag = remember(amountText) { DailyDiaryStore.parseMoneyVnd(amountText) }
+    val bonusTipMag = remember(tipText, isIncome, isStandaloneTipMode) {
+        if (!isIncome || isStandaloneTipMode) 0L else DailyDiaryStore.parseMoneyVnd(tipText)
+    }
+    val totalMag = baseMag + bonusTipMag
+    val effectiveTipToSave = when {
+        !isIncome -> 0L
+        isStandaloneTipMode -> baseMag
+        else -> bonusTipMag
+    }
+    val curSigned = if (totalMag == 0L) 0L else if (isIncome) totalMag else -totalMag
     val runningNet = priorNet + curSigned
 
-    val mainLine = remember(captionText, curSigned) {
+    val mainLine = remember(selectedPlatform, captionText, curSigned, bonusTipMag, isStandaloneTipMode) {
         val c = captionText.trim()
+        val platTag = selectedPlatform.label
         val mStr = if (curSigned != 0L) MinhDecisionEngine.formatSignedVnd(curSigned) else ""
+        val tipSuffix = if (bonusTipMag > 0L && !isStandaloneTipMode) " (Tip +${MinhDecisionEngine.formatVnd(bonusTipMag)})" else ""
         when {
-            c.isNotEmpty() && mStr.isNotEmpty() -> "$c • $mStr"
-            mStr.isNotEmpty() -> mStr
-            else -> c
+            c.isNotEmpty() && mStr.isNotEmpty() -> "$platTag • $c • $mStr$tipSuffix"
+            mStr.isNotEmpty() -> "$platTag • $mStr$tipSuffix"
+            c.isNotEmpty() -> "$platTag • $c"
+            else -> ""
         }
     }
     val runningTotalLine = remember(showRunningTotalOnPhoto, isIncome, runningNet) {
@@ -921,7 +1099,7 @@ private fun GrabPhotoEditorDialog(
 
     if (showCamera) {
         Ship32CameraDialog(
-            title = if (isIncome) "Chụp ảnh đơn Grab (+)" else "Chụp ảnh chi tiêu (−)",
+            title = if (isIncome) "Chụp ảnh đơn ${selectedPlatform.label} (+)" else "Chụp ảnh chi tiêu (−)",
             singleShot = savedPrefs.singleShotCamera,
             onPhotoCaptured = { raw ->
                 scope.launch(Dispatchers.IO) {
@@ -939,16 +1117,15 @@ private fun GrabPhotoEditorDialog(
         return
     }
 
-    val accentColor = if (isIncome) Color(0xFF00893D) else Color(0xFFC62828)
+    val accentColor = if (isIncome) Color(selectedPlatform.primaryColorHex) else Color(0xFFC62828)
 
     Dialog(onDismissRequest = { if (!saving) { cleanupTemps(); onDismiss() } }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
-                val canSave = !saving && (tempPhotos.isNotEmpty() || parsedMag > 0L || captionText.isNotBlank())
+                val canSave = !saving && (tempPhotos.isNotEmpty() || totalMag > 0L || captionText.isNotBlank())
                 fun triggerSave() {
                     if (!canSave) return
                     saving = true
-                    // Lưu lại kiểu chữ & vị trí ưa thích cho lần chụp sau cực lẹ
                     GrabTikTokStore.savePrefs(
                         ctx,
                         savedPrefs.copy(
@@ -961,7 +1138,8 @@ private fun GrabPhotoEditorDialog(
                             showRunningTotalOnPhoto = showRunningTotalOnPhoto,
                             showDateTimeOnPhoto = showDateTimeOnPhoto,
                             includeLocation = includeLocation,
-                            autoExportExcel = autoExportExcel
+                            autoExportExcel = autoExportExcel,
+                            activePlatform = selectedPlatform.id
                         )
                     )
                     scope.launch(Dispatchers.IO) {
@@ -981,11 +1159,14 @@ private fun GrabPhotoEditorDialog(
                             stampAllPhotos = stampAllPhotos,
                             selectedPhotoIndex = selectedIdx,
                             isIncome = isIncome,
-                            amountVnd = parsedMag,
+                            amountVnd = totalMag,
                             caption = captionText,
                             location = addrLine,
                             autoExportExcel = autoExportExcel,
-                            timestampMs = createdMs
+                            timestampMs = createdMs,
+                            platform = selectedPlatform.id,
+                            incomeReason = if (isIncome) selectedIncomeReason else "",
+                            tipVnd = effectiveTipToSave
                         )
                         withContext(Dispatchers.Main) {
                             saving = false
@@ -995,14 +1176,20 @@ private fun GrabPhotoEditorDialog(
                     }
                 }
 
-                // Top Bar
+                // Top Bar (Đổi màu Cam Shopee / Xanh Grab / Đỏ Chi tiêu)
                 Row(
                     Modifier.fillMaxWidth().background(accentColor).padding(horizontal = 8.dp, vertical = 6.dp),
                     Arrangement.SpaceBetween,
                     Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f)) {
-                        Text(if (isIncome) "Ghi nhanh đơn thu (+)" else "Ghi nhanh chi tiêu (−)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            if (isIncome) "Ghi thu ${selectedPlatform.label} (${selectedIncomeReason.ifBlank { "Thu nhập" }})"
+                            else "Ghi chi tiêu (−)",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
                         Text("🔒 Ảnh lưu ẩn • Kéo chữ trực tiếp trên ảnh", color = Color.White.copy(alpha = 0.85f), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Button(
@@ -1027,7 +1214,7 @@ private fun GrabPhotoEditorDialog(
                 }.value
 
                 Box(
-                    Modifier.fillMaxWidth().height(235.dp).background(Color.Black).clipToBounds()
+                    Modifier.fillMaxWidth().height(215.dp).background(Color.Black).clipToBounds()
                         .onSizeChanged { if (it != previewBoxSize) previewBoxSize = it },
                     contentAlignment = Alignment.Center
                 ) {
@@ -1110,22 +1297,47 @@ private fun GrabPhotoEditorDialog(
                     }
                 }
 
-                // Form điền tiền siêu tốc (nằm gọn trên đầu không cần cuộn nhiều!)
+                // Form điền tiền siêu tốc
                 Column(
                     Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    // Chọn + Thu đơn / - Chi tiêu + Số tiền
+                    // Chọn nền tảng nhanh: Grab (xanh) / Shopee (cam)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val isG = selectedPlatform == DriverPlatform.GRAB
+                        val isS = selectedPlatform == DriverPlatform.SHOPEE
+                        Button(
+                            onClick = { selectedPlatform = DriverPlatform.GRAB },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isG) Color(DriverPlatform.GRAB.primaryColorHex) else Color(0xFFE8F5E9),
+                                contentColor = if (isG) Color.White else Color(DriverPlatform.GRAB.darkColorHex)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) { Text(if (isG) "✓ G Grab" else "G Grab", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp) }
+                        Button(
+                            onClick = { selectedPlatform = DriverPlatform.SHOPEE },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isS) Color(DriverPlatform.SHOPEE.primaryColorHex) else Color(0xFFFFF3E0),
+                                contentColor = if (isS) Color.White else Color(DriverPlatform.SHOPEE.darkColorHex)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                            modifier = Modifier.weight(1f).height(34.dp)
+                        ) { Text(if (isS) "✓ S Shopee" else "S Shopee", fontWeight = FontWeight.ExtraBold, fontSize = 11.5.sp) }
+                    }
+
+                    // Chọn + Thu / − Chi + Số tiền
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = {
                                 isIncome = true
-                                if (captionText.isBlank() || captionText in listOf("Đổ xăng", "Ăn trưa", "Uống nước", "Gửi xe")) {
+                                if (selectedIncomeReason.isBlank()) selectedIncomeReason = "Đơn đồ ăn"
+                                if (captionText.isBlank() || captionText in listOf("Đổ xăng", "Ăn cơm", "Uống nước", "Gửi xe")) {
                                     captionText = "Đơn #${priorOrders + 1}"
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isIncome) Color(0xFF00893D) else Color(0xFFE0E0E0),
+                                containerColor = if (isIncome) Color(selectedPlatform.primaryColorHex) else Color(0xFFE0E0E0),
                                 contentColor = if (isIncome) Color.White else Color.DarkGray
                             ),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
@@ -1135,7 +1347,8 @@ private fun GrabPhotoEditorDialog(
                         Button(
                             onClick = {
                                 isIncome = false
-                                if (captionText.startsWith("Đơn #")) captionText = "Đổ xăng"
+                                tipText = ""
+                                if (captionText.startsWith("Đơn #") || captionText.contains("tip", true)) captionText = "Đổ xăng"
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (!isIncome) Color(0xFFC62828) else Color(0xFFE0E0E0),
@@ -1149,7 +1362,12 @@ private fun GrabPhotoEditorDialog(
                             value = amountText,
                             onValueChange = { amountText = it },
                             singleLine = true,
-                            label = { Text("Số tiền (VD: 25k)", fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    if (isStandaloneTipMode) "Tiền tip (VD: 10k, 20k)" else "Số tiền (VD: 25k)",
+                                    fontSize = 11.sp
+                                )
+                            },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
                             modifier = Modifier.weight(1f)
                         )
@@ -1157,14 +1375,68 @@ private fun GrabPhotoEditorDialog(
 
                     // Dải chạm nhanh tiền
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val quickAmts = if (isIncome) listOf("15k", "18k", "22k", "25k", "30k", "40k", "50k", "80k")
-                        else listOf("15k", "20k", "30k", "40k", "50k", "70k", "100k")
+                        val quickAmts = when {
+                            isStandaloneTipMode -> listOf("5k", "10k", "15k", "20k", "30k", "50k", "100k")
+                            isIncome -> listOf("15k", "18k", "22k", "25k", "30k", "40k", "50k", "80k")
+                            else -> listOf("15k", "20k", "30k", "40k", "50k", "70k", "100k")
+                        }
                         quickAmts.forEach { q ->
                             AssistChip(onClick = { amountText = q }, label = { Text(q, fontSize = 11.sp, fontWeight = FontWeight.Bold) })
                         }
                     }
 
-                    // Chữ điền lên ảnh + gợi ý 1 chạm
+                    // Lý do thu nhập (có Tiền tip!) + Tiền tip kèm đơn
+                    if (isIncome) {
+                        Text("Lý do thu nhập:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(selectedPlatform.darkColorHex))
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            val incomeReasons = listOf("Đơn đồ ăn", "Tiền tip", "Đơn giao hàng", "Chở khách", "Thưởng mốc", "Thưởng ngày")
+                            incomeReasons.forEach { r ->
+                                FilterChip(
+                                    selected = selectedIncomeReason == r,
+                                    onClick = {
+                                        selectedIncomeReason = r
+                                        if (r == "Tiền tip") {
+                                            tipText = ""
+                                            captionText = "Tiền tip khách thưởng"
+                                        } else if (captionText == "Tiền tip khách thưởng" || captionText.isBlank()) {
+                                            captionText = "Đơn #${priorOrders + 1}"
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            if (r == "Tiền tip") "🎁 Tiền tip" else r,
+                                            fontSize = 10.5.sp,
+                                            fontWeight = if (selectedIncomeReason == r) FontWeight.ExtraBold else FontWeight.Medium
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        // Khi đang ghi đơn hàng -> cho phép bấm thêm Tiền tip kèm đơn siêu nhanh!
+                        if (!isStandaloneTipMode) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = tipText,
+                                    onValueChange = { tipText = it },
+                                    singleLine = true,
+                                    label = { Text("🎁 Tiền tip kèm đơn (tùy chọn)", fontSize = 10.5.sp) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    listOf("5k", "10k", "20k").forEach { tq ->
+                                        FilledTonalButton(
+                                            onClick = { tipText = tq },
+                                            contentPadding = PaddingValues(horizontal = 7.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(36.dp)
+                                        ) { Text("+$tq", fontSize = 10.5.sp, fontWeight = FontWeight.Bold) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Chữ điền lên ảnh + gợi ý
                     OutlinedTextField(
                         value = captionText,
                         onValueChange = { captionText = it },
@@ -1173,15 +1445,14 @@ private fun GrabPhotoEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        val chips = if (isIncome) listOf("Đơn #${priorOrders + 1}", "Đơn đồ ăn", "Đơn giao hàng", "Chở khách", "Khách tip", "Thưởng Grab")
-                        else listOf("Đổ xăng", "Ăn cơm", "Uống nước", "Gửi xe", "Sửa xe", "Nạp ví")
-                        chips.forEach { c ->
-                            AssistChip(onClick = { captionText = c }, label = { Text(c, fontSize = 10.5.sp) })
+                    if (!isIncome) {
+                        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            listOf("Đổ xăng", "Ăn cơm", "Uống nước", "Gửi xe", "Sửa xe", "Nạp ví").forEach { c ->
+                                AssistChip(onClick = { captionText = c }, label = { Text(c, fontSize = 10.5.sp) })
+                            }
                         }
                     }
 
-                    // Nút Lưu to ngay tầm ngón cái!
                     Button(
                         enabled = canSave,
                         onClick = { triggerSave() },
@@ -1193,13 +1464,12 @@ private fun GrabPhotoEditorDialog(
                         Spacer(Modifier.width(6.dp))
                         Text(
                             if (saving) "Đang lưu ẩn & cập nhật Excel..."
-                            else "✓ Lưu ngay (${MinhDecisionEngine.formatSignedVnd(runningNet)})",
+                            else "✓ Lưu [${selectedPlatform.label}] (${MinhDecisionEngine.formatSignedVnd(runningNet)})",
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp
                         )
                     }
 
-                    // Hàng phụ: Chụp thêm ảnh + Mở rộng tùy chỉnh chữ/GPS (thu gọn mặc định cho siêu nhanh!)
                     Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             OutlinedButton(onClick = { showCamera = true }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp), modifier = Modifier.height(30.dp)) {

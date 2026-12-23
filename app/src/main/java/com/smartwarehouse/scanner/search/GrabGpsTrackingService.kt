@@ -192,7 +192,8 @@ class GrabGpsTrackingService : Service(), LocationListener {
         val stopPi = PendingIntent.getService(this, 1, stopIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
         val smallIcon = if (applicationInfo.icon != 0) applicationInfo.icon else android.R.drawable.ic_menu_mylocation
-        val title = "🛵 Đang đo GPS Grab • ${GrabGpsFuelLogic.formatKm(todayKm)}"
+        val platLabel = GrabTikTokStore.loadPrefs(this).resolvedActivePlatform().label
+        val title = "🛵 Đang đo GPS $platLabel • ${GrabGpsFuelLogic.formatKm(todayKm)}"
         val body = "Từ lần đổ xăng: ${GrabGpsFuelLogic.formatKm(sinceFillKm)} • Xăng/xe hôm nay: ~${MinhDecisionEngine.formatVnd(estCostTodayVnd)}"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)

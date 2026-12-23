@@ -60,7 +60,7 @@ object AppFeatureSettingsStore {
         AppFeatureConfig(F_HISTORY, "Lịch sử", isWorkFeature = true, defaultEnabled = true),
         AppFeatureConfig(F_CATALOG, "32/ĐA", isWorkFeature = true, defaultEnabled = true),
         // Tính năng Cá nhân
-        AppFeatureConfig(F_GRAB_TIKTOK, "Grab • TikTok", isWorkFeature = false, defaultEnabled = true),
+        AppFeatureConfig(F_GRAB_TIKTOK, "Grab • Shopee", isWorkFeature = false, defaultEnabled = true),
         AppFeatureConfig(F_PLANNER, "Kế hoạch", isWorkFeature = false, defaultEnabled = true),
         AppFeatureConfig(F_DISCIPLINE, "Kỷ luật cũ (Marvel)", isWorkFeature = false, defaultEnabled = false),
         AppFeatureConfig(F_EXPENSE, "Chi tiêu", isWorkFeature = false, defaultEnabled = true),

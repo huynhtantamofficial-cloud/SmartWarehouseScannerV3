@@ -336,21 +336,27 @@ fun SearchListSetupScreen(onBack: () -> Unit, onStartScanInZone: (String) -> Uni
                 verticalArrangement = Arrangement.spacedBy(11.dp)
             ) {
                 if (featCfg.isEnabled(AppFeatureSettingsStore.F_GRAB_TIKTOK)) {
+                    val activePlat = remember(grabVer) { GrabTikTokStore.loadPrefs(ctx).resolvedActivePlatform() }
                     Card(
                         onClick = { showGrabTikTok = true },
                         shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFFE8F5E9)),
+                        colors = CardDefaults.cardColors(containerColor = Color(activePlat.softBgHex)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Default.AddAPhoto, null, tint = Color(0xFF00893D), modifier = Modifier.size(32.dp))
+                            DriverPlatformIconBadge(platform = activePlat, sizeDp = 40.dp, fontSp = 19.sp)
                             Column(Modifier.weight(1f)) {
-                                Text(featCfg.labelOf(AppFeatureSettingsStore.F_GRAB_TIKTOK), fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color(0xFF006930))
                                 Text(
-                                    if (grabOrders == 0 && grabExp == 0L) "Chụp ảnh đơn lồng tiền làm TikTok & tự xuất Excel 8 sheet"
+                                    "${featCfg.labelOf(AppFeatureSettingsStore.F_GRAB_TIKTOK)} (${activePlat.label})",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = Color(activePlat.darkColorHex)
+                                )
+                                Text(
+                                    if (grabOrders == 0 && grabExp == 0L) "Chụp đơn lồng tiền & tip làm TikTok, đo GPS & xuất Excel"
                                     else "Hôm nay: $grabOrders đơn • Tổng kết ${MinhDecisionEngine.formatSignedVnd(grabInc - grabExp)}",
                                     fontSize = 12.sp,
-                                    color = Color(0xFF1B5E20)
+                                    color = Color(activePlat.primaryColorHex)
                                 )
                             }
                         }

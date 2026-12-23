@@ -23,7 +23,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.util.Calendar
 import java.util.UUID
 import kotlin.math.abs
 
@@ -40,16 +39,24 @@ data class GrabQuickPrefs(
     val autoExportExcel: Boolean = true,
     val singleShotCamera: Boolean = true,
     val dailyTargetVnd: Long = 300_000L,
-    val summaryMotto: String = "Ghi lại từng cuốc xe • Nỗ lực mỗi ngày!"
-)
+    val summaryMotto: String = "Ghi lại từng cuốc xe • Nỗ lực mỗi ngày!",
+    val activePlatform: String = DriverPlatform.GRAB.id
+) {
+    fun resolvedActivePlatform(): DriverPlatform = DriverPlatform.fromId(activePlatform)
+}
 
 data class GrabDaySummaryStats(
     val dayKey: String,
     val dateLabel: String,
     val totalIncomeVnd: Long,
     val totalExpenseVnd: Long,
+    val totalTipVnd: Long,
     val netVnd: Long,
     val orderCount: Int,
+    val grabOrderCount: Int,
+    val shopeeOrderCount: Int,
+    val grabIncomeVnd: Long,
+    val shopeeIncomeVnd: Long,
     val expenseItems: List<GrabTripRecord>,
     val highestOrderVnd: Long,
     val firstTimeLabel: String,
@@ -68,10 +75,6 @@ object GrabTikTokStore {
 
     private fun dbFile(ctx: Context) = File(ctx.filesDir, "grab_tiktok_db.json")
 
-    /**
-     * Kho ảnh ẩn riêng trong bộ nhớ ứng dụng (kèm file .nomedia ở cả thư mục cha & thư mục ngày)
-     * -> Tuyệt đối KHÔNG hiện trên Thư viện tổng của điện thoại!
-     */
     fun rootPhotoDir(ctx: Context): File =
         File(ctx.filesDir, "grab_tiktok_photos").apply {
             if (!exists()) mkdirs()
@@ -104,7 +107,8 @@ object GrabTikTokStore {
             autoExportExcel = o.optBoolean("autoExportExcel", true),
             singleShotCamera = o.optBoolean("singleShotCamera", true),
             dailyTargetVnd = o.optLong("dailyTargetVnd", 300_000L).coerceAtLeast(0L),
-            summaryMotto = o.optString("summaryMotto", "Ghi lại từng cuốc xe • Nỗ lực mỗi ngày!")
+            summaryMotto = o.optString("summaryMotto", "Ghi lại từng cuốc xe • Nỗ lực mỗi ngày!"),
+            activePlatform = DriverPlatform.fromId(o.optString("activePlatform", DriverPlatform.GRAB.id)).id
         )
     }.getOrDefault(GrabQuickPrefs())
 
@@ -123,6 +127,7 @@ object GrabTikTokStore {
             .put("singleShotCamera", p.singleShotCamera)
             .put("dailyTargetVnd", p.dailyTargetVnd)
             .put("summaryMotto", p.summaryMotto)
+            .put("activePlatform", DriverPlatform.fromId(p.activePlatform).id)
         ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_PREFS_JSON, o.toString())
@@ -151,7 +156,10 @@ object GrabTikTokStore {
                     amountVnd = o.optLong("amountVnd", 0L).coerceAtLeast(0L),
                     caption = o.optString("caption", ""),
                     location = o.optString("location", ""),
-                    photoPaths = photos
+                    photoPaths = photos,
+                    platform = DriverPlatform.fromId(o.optString("platform", DriverPlatform.GRAB.id)).id,
+                    incomeReason = o.optString("incomeReason", ""),
+                    tipVnd = o.optLong("tipVnd", 0L).coerceAtLeast(0L)
                 )
             }.sortedByDescending { it.timestampMs }
         }.getOrDefault(emptyList())
@@ -173,6 +181,9 @@ object GrabTikTokStore {
                         .put("caption", r.caption)
                         .put("location", r.location)
                         .put("photoPaths", JSONArray(r.photoPaths))
+                        .put("platform", r.resolvedPlatform().id)
+                        .put("incomeReason", r.incomeReason)
+                        .put("tipVnd", r.tipVnd)
                 )
             }
             dbFile(ctx).writeText(arr.toString())
@@ -184,7 +195,7 @@ object GrabTikTokStore {
         val list = loadAll(ctx).filter { it.dayKey == dayKey }
         val inc = list.sumOf { it.incomeVnd() }
         val exp = list.sumOf { it.expenseVnd() }
-        val orders = list.count { it.isIncome }
+        val orders = list.count { it.isIncome && !it.isStandaloneTip() }
         return Triple(inc, exp, orders)
     }
 
@@ -192,17 +203,27 @@ object GrabTikTokStore {
         val sorted = records.filter { it.dayKey == dayKey }.sortedBy { it.timestampMs }
         val inc = sorted.sumOf { it.incomeVnd() }
         val exp = sorted.sumOf { it.expenseVnd() }
-        val orders = sorted.filter { it.isIncome }
+        val tip = sorted.sumOf { it.effectiveTipVnd() }
+        val realOrders = sorted.filter { it.isIncome && !it.isStandaloneTip() }
         val expenses = sorted.filter { !it.isIncome }
-        val highest = orders.maxOfOrNull { it.amountVnd } ?: 0L
+        val grabOrders = realOrders.count { it.resolvedPlatform() == DriverPlatform.GRAB }
+        val shopeeOrders = realOrders.count { it.resolvedPlatform() == DriverPlatform.SHOPEE }
+        val grabInc = sorted.filter { it.resolvedPlatform() == DriverPlatform.GRAB }.sumOf { it.incomeVnd() }
+        val shopeeInc = sorted.filter { it.resolvedPlatform() == DriverPlatform.SHOPEE }.sumOf { it.incomeVnd() }
+        val highest = sorted.filter { it.isIncome }.maxOfOrNull { it.amountVnd } ?: 0L
         val dateLbl = sorted.firstOrNull()?.dateLabel?.ifBlank { fallbackDateLabel } ?: fallbackDateLabel
         return GrabDaySummaryStats(
             dayKey = dayKey,
             dateLabel = dateLbl.ifBlank { dayKey },
             totalIncomeVnd = inc,
             totalExpenseVnd = exp,
+            totalTipVnd = tip,
             netVnd = inc - exp,
-            orderCount = orders.size,
+            orderCount = realOrders.size,
+            grabOrderCount = grabOrders,
+            shopeeOrderCount = shopeeOrders,
+            grabIncomeVnd = grabInc,
+            shopeeIncomeVnd = shopeeInc,
             expenseItems = expenses,
             highestOrderVnd = highest,
             firstTimeLabel = sorted.firstOrNull()?.timeLabel.orEmpty(),
@@ -231,17 +252,22 @@ object GrabTikTokStore {
         caption: String,
         location: String,
         autoExportExcel: Boolean = true,
-        timestampMs: Long = System.currentTimeMillis()
+        timestampMs: Long = System.currentTimeMillis(),
+        platform: String = loadPrefs(ctx).activePlatform,
+        incomeReason: String = "",
+        tipVnd: Long = 0L
     ): Pair<GrabTripRecord, String?> {
         val dayKey = WeeklyExpenseXlsxExporter.formatDayKeyFromMs(timestampMs)
         val destDir = dayPhotoDir(ctx, dayKey)
         val savedPaths = mutableListOf<String>()
         val hasStamp = mainLine.isNotBlank() || runningTotalLine.isNotBlank() || dateTimeLine.isNotBlank() || addressLine.isNotBlank()
+        val resolvedPlat = DriverPlatform.fromId(platform)
 
         tempPhotoPaths.forEachIndexed { idx, tmpPath ->
             val src = File(tmpPath)
             if (!src.exists() || src.length() <= 0L) return@forEachIndexed
-            val fileName = "Grab_${dayKey}_${ship32Fmt(timestampMs, "HHmmss")}_${idx + 1}.jpg"
+            val prefix = if (resolvedPlat == DriverPlatform.SHOPEE) "Shopee" else "Grab"
+            val fileName = "${prefix}_${dayKey}_${ship32Fmt(timestampMs, "HHmmss")}_${idx + 1}.jpg"
             val dst = File(destDir, fileName)
             src.copyTo(dst, overwrite = true)
             src.delete()
@@ -262,7 +288,6 @@ object GrabTikTokStore {
                     withDarkBg = withDarkBg
                 )
             }
-            // KHÔNG xuất ra MediaStore/Pictures -> Kho ảnh ẩn hoàn toàn khỏi Thư viện tổng!
             savedPaths += dst.absolutePath
         }
 
@@ -275,11 +300,13 @@ object GrabTikTokStore {
             amountVnd = abs(amountVnd),
             caption = caption.trim(),
             location = location.trim(),
-            photoPaths = savedPaths
+            photoPaths = savedPaths,
+            platform = resolvedPlat.id,
+            incomeReason = incomeReason.trim(),
+            tipVnd = if (isIncome) abs(tipVnd).coerceAtMost(abs(amountVnd)) else 0L
         )
         saveAll(ctx, listOf(rec) + loadAll(ctx))
 
-        // Tự động cập nhật luôn Tấm ảnh Tổng kết ngày (nằm riêng)
         runCatching { generateDailySummaryImage(ctx, dayKey) }
 
         val excelPath = if (autoExportExcel) {
@@ -307,16 +334,29 @@ object GrabTikTokStore {
     }
 
     /**
-     * Vẽ Tấm Ảnh Tổng Kết Ngày riêng chuẩn dọc TikTok 9:16 (1080 × 1920):
-     * - Thu nhập (+), Chi tiêu (-), Thực nhận (Tổng kết lớn nổi bật)
-     * - Tiến độ mục tiêu ngày
-     * - Liệt kê rõ từng khoản chi tiêu trong ngày (nhìn vào 1 giây là biết liền!)
-     * - Lưu ẩn trong app (Summary_<dayKey>.jpg), tách biệt hoàn toàn với ảnh từng đơn.
+     * Vẽ Tấm Ảnh Tổng Kết Ngày 9:16 TikTok (1080 × 1920):
+     * - Tự đổi màu Cam Shopee (#EE4D2D) khi chạy Shopee, màu Xanh Grab (#00893D) khi chạy Grab!
+     * - Hiển thị đầy đủ Thực nhận, Thu nhập (+), Chi tiêu (-), Tiền tip (+), danh sách chi tiêu & km GPS.
      */
     fun generateDailySummaryImage(ctx: Context, dayKey: String, dateHint: String = ""): Result<File> = runCatching {
         val all = loadAll(ctx)
         val prefs = loadPrefs(ctx)
         val stats = computeDayStats(all, dayKey, fallbackDateLabel = dateHint)
+
+        // Chọn tông màu theo nền tảng chính của ngày (hoặc nền tảng đang chọn nếu ngày chưa có đơn)
+        val useShopeeTheme = when {
+            stats.shopeeIncomeVnd > 0L && stats.grabIncomeVnd == 0L -> true
+            stats.grabIncomeVnd > 0L && stats.shopeeIncomeVnd == 0L -> false
+            stats.shopeeIncomeVnd > stats.grabIncomeVnd -> true
+            stats.grabIncomeVnd > stats.shopeeIncomeVnd -> false
+            else -> prefs.resolvedActivePlatform() == DriverPlatform.SHOPEE
+        }
+        val hasBothPlatforms = stats.grabIncomeVnd > 0L && stats.shopeeIncomeVnd > 0L
+        val pillTitle = when {
+            hasBothPlatforms -> "TỔNG KẾT GRAB & SHOPEE"
+            useShopeeTheme -> "TỔNG KẾT CHẠY SHOPEE"
+            else -> "TỔNG KẾT CHẠY GRAB"
+        }
 
         val w = 1080
         val h = 1920
@@ -324,28 +364,31 @@ object GrabTikTokStore {
         try {
             val canvas = Canvas(bmp)
 
-            // 1. Nền tối hiện đại pha ánh xanh Grab cực nét trên TikTok
+            val bgColors = if (useShopeeTheme) {
+                intArrayOf(0xFF1F0D09.toInt(), 0xFF33150D.toInt(), 0xFF140B0A.toInt())
+            } else {
+                intArrayOf(0xFF0A1612.toInt(), 0xFF10251C.toInt(), 0xFF0B1116.toInt())
+            }
             val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                shader = LinearGradient(
-                    0f, 0f, 0f, h.toFloat(),
-                    intArrayOf(0xFF0A1612.toInt(), 0xFF10251C.toInt(), 0xFF0B1116.toInt()),
-                    floatArrayOf(0f, 0.45f, 1f),
-                    Shader.TileMode.CLAMP
-                )
+                shader = LinearGradient(0f, 0f, 0f, h.toFloat(), bgColors, floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
             }
             canvas.drawRect(0f, 0f, w.toFloat(), h.toFloat(), bgPaint)
 
-            // Đường viền trang trí tinh tế
+            val accentBrand = if (useShopeeTheme) 0xFFEE4D2D.toInt() else 0xFF00B14F.toInt()
+            val accentSoftText = if (useShopeeTheme) 0xFFFFCCBC.toInt() else 0xFFB9F6CA.toInt()
+            val heroBgColor = if (useShopeeTheme) 0xFF2D140E.toInt() else 0xFF152D22.toInt()
+            val borderAlphaColor = if (useShopeeTheme) 0x66EE4D2D else 0x5500B14F
+
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 4f
-                color = 0x5500B14F
+                color = borderAlphaColor
             }
             canvas.drawRoundRect(RectF(36f, 36f, w - 36f, h - 36f), 42f, 42f, borderPaint)
 
-            // 2. Nhãn tiêu đề trên cùng
-            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF00B14F.toInt() }
-            canvas.drawRoundRect(RectF(270f, 92f, w - 270f, 162f), 35f, 35f, pillPaint)
+            // 2. Thanh tiêu đề trên cùng (Cam Shopee hoặc Xanh Grab)
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentBrand }
+            canvas.drawRoundRect(RectF(210f, 90f, w - 210f, 162f), 36f, 36f, pillPaint)
 
             val pillTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
@@ -353,71 +396,81 @@ object GrabTikTokStore {
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("TỔNG KẾT CHẠY GRAB", w / 2f, 140f, pillTextPaint)
+            canvas.drawText(pillTitle, w / 2f, 139f, pillTextPaint)
 
-            // Ngày tháng năm + thứ
             val dateTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFFB9F6CA.toInt()
+                color = accentSoftText
                 textSize = 44f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
             canvas.drawText("Ngày ${stats.dateLabel}", w / 2f, 232f, dateTextPaint)
 
-            // 3. Khung Thực Nhận (Hero Card to nhất — đập thẳng vào mắt người xem TikTok!)
-            val heroCardRect = RectF(70f, 275f, w - 70f, 640f)
-            val heroCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF152D22.toInt() }
+            // 3. Khung Thực Nhận (Hero Card)
+            val heroCardRect = RectF(70f, 272f, w - 70f, 668f)
+            val heroCardPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = heroBgColor }
             val heroBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = 5f
-                color = if (stats.netVnd >= 0L) 0xFF00E676.toInt() else 0xFFFF5252.toInt()
+                color = if (stats.netVnd >= 0L) (if (useShopeeTheme) 0xFFFF8A65.toInt() else 0xFF00E676.toInt()) else 0xFFFF5252.toInt()
             }
             canvas.drawRoundRect(heroCardRect, 34f, 34f, heroCardPaint)
             canvas.drawRoundRect(heroCardRect, 34f, 34f, heroBorderPaint)
 
             val subLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFCFD8DC.toInt()
-                textSize = 34f
+                textSize = 33f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText("THỰC NHẬN (SAU CHI TIÊU)", w / 2f, 342f, subLabelPaint)
+            canvas.drawText("THỰC NHẬN (SAU CHI TIÊU)", w / 2f, 336f, subLabelPaint)
 
             val bigNetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = if (stats.netVnd >= 0L) 0xFF00E676.toInt() else 0xFFFF5252.toInt()
-                textSize = 112f
+                textSize = 110f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                 textAlign = Paint.Align.CENTER
                 setShadowLayer(12f, 0f, 4f, 0x99000000.toInt())
             }
             val netStr = MinhDecisionEngine.formatSignedVnd(stats.netVnd)
-            if (bigNetPaint.measureText(netStr) > w - 190f) bigNetPaint.textSize = 86f
-            canvas.drawText(netStr, w / 2f, 472f, bigNetPaint)
+            if (bigNetPaint.measureText(netStr) > w - 190f) bigNetPaint.textSize = 84f
+            canvas.drawText(netStr, w / 2f, 462f, bigNetPaint)
 
             val avgOrder = if (stats.orderCount > 0) stats.totalIncomeVnd / stats.orderCount else 0L
-            val subStatsText = if (stats.orderCount > 0) {
-                "${stats.orderCount} đơn hoàn thành  •  TB ${MinhDecisionEngine.formatVnd(avgOrder)}/đơn"
-            } else {
-                "Chưa có đơn thu nhập nào trong ngày"
+            val subStatsText = when {
+                hasBothPlatforms -> "Grab: ${stats.grabOrderCount} đơn  •  Shopee: ${stats.shopeeOrderCount} đơn"
+                stats.orderCount > 0 -> "${stats.orderCount} đơn hoàn thành  •  TB ${MinhDecisionEngine.formatVnd(avgOrder)}/đơn"
+                else -> "Chưa có đơn hoàn thành trong ngày"
             }
             val subStatsPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.WHITE
-                textSize = 34f
+                textSize = 33f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText(subStatsText, w / 2f, 545f, subStatsPaint)
+            canvas.drawText(subStatsText, w / 2f, 526f, subStatsPaint)
 
-            // Thanh tiến độ Mục tiêu ngày bên trong Hero Card
+            // Dòng Tiền Tip nổi bật nếu hôm nay có tiền tip!
+            if (stats.totalTipVnd > 0L) {
+                val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = 0xFFFFD54F.toInt()
+                    textSize = 34f
+                    typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText("🎁 Tiền tip hôm nay: +${MinhDecisionEngine.formatVnd(stats.totalTipVnd)}", w / 2f, 580f, tipPaint)
+            }
+
+            // Thanh tiến độ Mục tiêu ngày
             if (prefs.dailyTargetVnd > 0L) {
                 val pct = ((stats.netVnd.coerceAtLeast(0L) * 100L) / prefs.dailyTargetVnd).toInt().coerceAtMost(999)
                 val barLeft = 120f
                 val barRight = w - 120f
-                val barTop = 582f
-                val barBot = 606f
-                val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF263830.toInt() }
+                val barTop = 610f
+                val barBot = 634f
+                val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF2B2B2B.toInt() }
                 val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = if (pct >= 100) 0xFFFFD54F.toInt() else 0xFF00E676.toInt()
+                    color = if (pct >= 100) 0xFFFFD54F.toInt() else accentBrand
                 }
                 canvas.drawRoundRect(RectF(barLeft, barTop, barRight, barBot), 12f, 12f, trackPaint)
                 val fillFrac = (pct / 100f).coerceIn(0f, 1f)
@@ -427,8 +480,8 @@ object GrabTikTokStore {
             }
 
             // 4. Hai ô cạnh nhau: THU NHẬP (+) và CHI TIÊU (-)
-            val boxTop = 678f
-            val boxBot = 860f
+            val boxTop = 702f
+            val boxBot = 882f
             val midGap = 24f
             val leftRect = RectF(70f, boxTop, w / 2f - midGap / 2f, boxBot)
             val rightRect = RectF(w / 2f + midGap / 2f, boxTop, w - 70f, boxBot)
@@ -465,8 +518,8 @@ object GrabTikTokStore {
             val expDisplay = if (stats.totalExpenseVnd > 0L) "-${MinhDecisionEngine.formatVnd(stats.totalExpenseVnd)}" else "0đ"
             canvas.drawText(expDisplay, rightRect.centerX(), boxTop + 138f, cardValPaint)
 
-            // 5. Bảng Liệt Kê Chi Tiêu Trong Ngày (Nhìn vào là biết đã xài những gì!)
-            val listCardTop = 900f
+            // 5. Bảng Liệt Kê Chi Tiêu Trong Ngày
+            val listCardTop = 920f
             val listCardBot = 1620f
             val listCardRect = RectF(70f, listCardTop, w - 70f, listCardBot)
             val listBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF141D22.toInt() }
@@ -509,8 +562,8 @@ object GrabTikTokStore {
             } else {
                 val maxShow = 9
                 val shown = stats.expenseItems.take(maxShow)
-                var rowY = listCardTop + 150f
-                val rowStep = 58f
+                var rowY = listCardTop + 148f
+                val rowStep = 56f
                 shown.forEach { item ->
                     val rawLabel = "• ${item.timeLabel}  ${item.caption.ifBlank { "Chi tiêu" }}"
                     val trimmed = if (rawLabel.length > 26) rawLabel.take(25) + "…" else rawLabel
@@ -527,7 +580,7 @@ object GrabTikTokStore {
                 }
             }
 
-            // 6. Dòng điểm nhấn (Mục tiêu ngày + Giờ chạy + Đơn cao nhất)
+            // 6. Dòng điểm nhấn (Mục tiêu + Giờ chạy + GPS thực tế)
             val metaY = 1685f
             val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFCFD8DC.toInt()
@@ -560,7 +613,7 @@ object GrabTikTokStore {
             }
             if (subLineText.isNotBlank()) {
                 val hiPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    color = 0xFF80CBC4.toInt()
+                    color = accentSoftText
                     textSize = 31f
                     typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
                     textAlign = Paint.Align.CENTER
@@ -568,7 +621,6 @@ object GrabTikTokStore {
                 canvas.drawText(subLineText, w / 2f, metaY + 50f, hiPaint)
             }
 
-            // 7. Câu chốt động lực dưới cùng
             val mottoPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFFFD54F.toInt()
                 textSize = 34f
@@ -594,10 +646,16 @@ object GrabTikTokStore {
     fun buildTikTokCaption(ctx: Context, dayKey: String): String {
         val stats = computeDayStats(loadAll(ctx), dayKey)
         val prefs = loadPrefs(ctx)
+        val plat = prefs.resolvedActivePlatform()
+        val appLabel = when {
+            stats.grabIncomeVnd > 0L && stats.shopeeIncomeVnd > 0L -> "Grab & ShopeeFood"
+            stats.shopeeIncomeVnd > 0L || plat == DriverPlatform.SHOPEE -> "ShopeeFood"
+            else -> "Grab"
+        }
         val pct = if (prefs.dailyTargetVnd > 0L) ((stats.netVnd.coerceAtLeast(0L) * 100L) / prefs.dailyTargetVnd).toInt() else 0
         return buildString {
-            appendLine("🛵 Nhật ký chạy Grab ngày ${stats.dateLabel}: ${stats.orderCount} đơn!")
-            appendLine("➕ Thu nhập: +${MinhDecisionEngine.formatVnd(stats.totalIncomeVnd)}")
+            appendLine("🛵 Nhật ký chạy $appLabel ngày ${stats.dateLabel}: ${stats.orderCount} đơn!")
+            appendLine("➕ Thu nhập: +${MinhDecisionEngine.formatVnd(stats.totalIncomeVnd)}" + if (stats.totalTipVnd > 0L) " (có +${MinhDecisionEngine.formatVnd(stats.totalTipVnd)} tiền tip 🎁)" else "")
             appendLine("➖ Chi tiêu: -${MinhDecisionEngine.formatVnd(stats.totalExpenseVnd)}")
             appendLine("💰 Thực nhận: ${MinhDecisionEngine.formatSignedVnd(stats.netVnd)}" + if (prefs.dailyTargetVnd > 0L) " (Đạt $pct% mục tiêu ${MinhDecisionEngine.formatVnd(prefs.dailyTargetVnd)})" else "")
             val gpsKm = GrabGpsFuelStore.getDayTrack(ctx, dayKey).totalKm()
@@ -611,13 +669,11 @@ object GrabTikTokStore {
             }
             appendLine()
             appendLine(prefs.summaryMotto.ifBlank { "Ghi lại từng cuốc xe, tự tạo động lực mỗi ngày!" })
-            append("#chaygrab #nhatkychayxe #shipper #dongluc #kiemtien")
+            val tag = if (appLabel.contains("Shopee")) "#shopeefood #chayshopee #nhatkychayxe #shipper #dongluc" else "#chaygrab #nhatkychayxe #shipper #dongluc #kiemtien"
+            append(tag)
         }
     }
 
-    /**
-     * Tự xuất & ghi đè sạch 1 file Excel tuần duy nhất trong Download/SmartWarehouseGrabTikTok/.
-     */
     fun exportWeeklyExcel(ctx: Context, anchorMs: Long): Result<Pair<String, File>> = runCatching {
         val days = WeeklyExpenseXlsxExporter.weekDaysFor(anchorMs)
         val weekNum = days.first().weekNumber
@@ -627,7 +683,7 @@ object GrabTikTokStore {
 
         val kmMap = GrabGpsFuelStore.getAllDayKmMap(ctx)
         val bytes = GrabTikTokXlsxExporter.buildWeeklyWorkbookBytes(anchorMs, weekRecords, kmMap)
-        val fileName = "Grab_Tuan${weekNum}_${isoYear}.xlsx"
+        val fileName = "GrabShopee_Tuan${weekNum}_${isoYear}.xlsx"
 
         val cacheDir = File(ctx.cacheDir, "grab_excel_exports").apply { mkdirs() }
         val cacheFile = File(cacheDir, fileName)
@@ -652,7 +708,7 @@ object GrabTikTokStore {
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$PUBLIC_EXCEL_FOLDER")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
-            val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("Không tạo được file Excel Grab")
+            val uri = r.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("Không tạo được file Excel")
             r.openOutputStream(uri)?.use { it.write(bytes) }
             cv.clear()
             cv.put(MediaStore.Downloads.IS_PENDING, 0)
@@ -679,7 +735,7 @@ object GrabTikTokStore {
             putExtra(Intent.EXTRA_SUBJECT, file.name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        ctx.startActivity(Intent.createChooser(intent, "Mở / Gửi file Excel Grab: ${file.name}"))
+        ctx.startActivity(Intent.createChooser(intent, "Mở / Gửi file Excel: ${file.name}"))
     }
 
     fun shareSinglePhoto(ctx: Context, file: File, chooserTitle: String = "Chia sẻ ảnh Tổng kết"): Boolean {
@@ -694,10 +750,6 @@ object GrabTikTokStore {
         return true
     }
 
-    /**
-     * Gửi trọn bộ ảnh trong ngày theo đúng thứ tự sáng -> tối + Tấm Ảnh Tổng Kết ở CUỐI CÙNG
-     * thẳng sang CapCut / TikTok / Zalo mà không cần lưu lộ ra Thư viện máy!
-     */
     fun shareDayPhotosForTikTok(ctx: Context, dayKey: String, includeSummaryAtEnd: Boolean = true): Boolean {
         val tripPhotos = loadAll(ctx)
             .filter { it.dayKey == dayKey }

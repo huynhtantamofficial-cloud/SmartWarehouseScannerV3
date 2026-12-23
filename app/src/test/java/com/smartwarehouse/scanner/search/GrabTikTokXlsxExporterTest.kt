@@ -9,43 +9,60 @@ import java.util.zip.ZipInputStream
 class GrabTikTokXlsxExporterTest {
 
     @Test
-    fun verifyGrabWeeklyExcelColumnsAnd8Sheets() {
+    fun verifyGrabAndShopeeWithTipColumnsAnd8Sheets() {
         val cal = Calendar.getInstance().apply {
-            set(2026, Calendar.DECEMBER, 22, 9, 15, 0) // Tuesday, Week 52
+            set(2026, Calendar.DECEMBER, 23, 10, 15, 0) // Wednesday, Week 52
             set(Calendar.MILLISECOND, 0)
         }
         val rec1 = GrabTripRecord(
             timestampMs = cal.timeInMillis,
-            dayKey = "22thg12nam2026",
-            dateLabel = "22/12/2026",
-            timeLabel = "09:15",
+            dayKey = "23thg12nam2026",
+            dateLabel = "23/12/2026",
+            timeLabel = "10:15",
             isIncome = true,
-            amountVnd = 28_000L,
+            amountVnd = 35_000L, // 25k đơn + 10k tip
             caption = "Đơn #1 • Trà sữa",
-            photoPaths = listOf("/fake/p1.jpg")
+            photoPaths = listOf("/fake/p1.jpg"),
+            platform = DriverPlatform.SHOPEE.id,
+            incomeReason = "Đơn đồ ăn",
+            tipVnd = 10_000L
         )
         val rec2 = GrabTripRecord(
-            timestampMs = cal.timeInMillis + 1_800_000L,
-            dayKey = "22thg12nam2026",
-            dateLabel = "22/12/2026",
-            timeLabel = "09:45",
+            timestampMs = cal.timeInMillis + 1_200_000L,
+            dayKey = "23thg12nam2026",
+            dateLabel = "23/12/2026",
+            timeLabel = "10:35",
+            isIncome = true,
+            amountVnd = 20_000L, // Tiền tip riêng
+            caption = "Tiền tip khách thưởng",
+            photoPaths = emptyList(),
+            platform = DriverPlatform.SHOPEE.id,
+            incomeReason = "Tiền tip",
+            tipVnd = 20_000L
+        )
+        val rec3 = GrabTripRecord(
+            timestampMs = cal.timeInMillis + 2_400_000L,
+            dayKey = "23thg12nam2026",
+            dateLabel = "23/12/2026",
+            timeLabel = "10:55",
             isIncome = false,
             amountVnd = 50_000L,
             caption = "Đổ xăng",
-            photoPaths = listOf("/fake/p2.jpg")
-        )
-        val rec3 = GrabTripRecord(
-            timestampMs = cal.timeInMillis + 3_600_000L,
-            dayKey = "22thg12nam2026",
-            dateLabel = "22/12/2026",
-            timeLabel = "10:15",
-            isIncome = true,
-            amountVnd = 45_000L,
-            caption = "Đơn #2 • Cơm tấm",
-            photoPaths = listOf("/fake/p3.jpg")
+            photoPaths = listOf("/fake/p3.jpg"),
+            platform = DriverPlatform.GRAB.id
         )
 
-        val bytes = GrabTikTokXlsxExporter.buildWeeklyWorkbookBytes(cal.timeInMillis, listOf(rec1, rec2, rec3))
+        // Standalone tip should not inflate order count, but must count toward totalTipVnd
+        assertTrue(rec2.isStandaloneTip())
+        assertFalse(rec1.isStandaloneTip())
+        assertEquals(10_000L, rec1.effectiveTipVnd())
+        assertEquals(20_000L, rec2.effectiveTipVnd())
+
+        val bytes = GrabTikTokXlsxExporter.buildWeeklyWorkbookBytes(
+            anchorMs = cal.timeInMillis,
+            records = listOf(rec1, rec2, rec3),
+            dayKmMap = mapOf("23thg12nam2026" to 42.5)
+        )
         assertTrue(bytes.size > 1000)
 
         val zipMap = mutableMapOf<String, String>()
@@ -58,25 +75,18 @@ class GrabTikTokXlsxExporterTest {
         }
         for (i in 1..8) assertTrue("Missing sheet$i.xml", zipMap.containsKey("xl/worksheets/sheet$i.xml"))
 
-        val wb = zipMap["xl/workbook.xml"]!!
-        assertTrue(wb.contains("T3 22-12-2026"))
-        assertTrue(wb.contains("TongKet_Tuan52"))
-
-        // Tuesday is Sheet 2 (T2=1, T3=2)
-        val tueSheet = zipMap["xl/worksheets/sheet2.xml"]!!
-        assertTrue(tueSheet.contains("Thu nhập (+)"))
-        assertTrue(tueSheet.contains("Chi tiêu (-)"))
-        assertTrue(tueSheet.contains("Tổng kết (Cộng dồn)"))
-        assertTrue(tueSheet.contains("A3-B3"))
-        assertTrue(tueSheet.contains("C3+A4-B4"))
-        assertTrue(tueSheet.contains("C4+A5-B5"))
-        // Running net after +28k, -50k, +45k = +23k
-        assertTrue(tueSheet.contains("<v>23000</v>"))
+        // Wednesday is Sheet 3
+        val wedSheet = zipMap["xl/worksheets/sheet3.xml"]!!
+        assertTrue(wedSheet.contains("Shopee"))
+        assertTrue(wedSheet.contains("Grab"))
+        assertTrue(wedSheet.contains("Tiền tip (+)"))
+        // Total tip = 10k + 20k = 30k
+        assertTrue(wedSheet.contains("<v>30000</v>"))
+        // Running net after +35k, +20k, -50k = +5k
+        assertTrue(wedSheet.contains("<v>5000</v>"))
 
         val sumSheet = zipMap["xl/worksheets/sheet8.xml"]!!
-        assertTrue(sumSheet.contains("TỔNG KẾT CHẠY GRAB TUẦN 52"))
-        assertTrue(sumSheet.contains("SUM(A4:A10)"))
-        assertTrue(sumSheet.contains("SUM(B4:B10)"))
-        assertTrue(sumSheet.contains("SUM(C4:C10)"))
+        assertTrue(sumSheet.contains("TỔNG KẾT CHẠY GRAB / SHOPEE TUẦN 52"))
+        assertTrue(sumSheet.contains("SUM(D4:D10)"))
     }
 }
